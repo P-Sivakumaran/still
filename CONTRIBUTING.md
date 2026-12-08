@@ -26,7 +26,7 @@ scripts/verify-instagram-build.sh
 scripts/verify-messenger-build.sh
 ```
 
-The last three build the bridges and fail if code for sending read receipts, typing, or presence gets in.
+The last three build the bridges and fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on.
 
 To save pictures of the screens, set `STILL_PICTURES` to an existing folder and run the Rust tests.
 

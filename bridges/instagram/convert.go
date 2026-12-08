@@ -253,7 +253,19 @@ func contentOf(m *slidetypes.Message) []part {
 	case *slidetypes.MessageContentSticker:
 		return []part{{content: object{"body": "sticker", "info": object{}}, url: c.PreviewURL, sticker: true}}
 	case *slidetypes.MessageContentMusicSticker:
-		return []part{{content: text(strings.Trim("song: "+c.AudioTrack.Title+", "+c.AudioTrack.DisplayArtist, ", "))}}
+		words := strings.Trim("song: "+c.AudioTrack.Title+", "+c.AudioTrack.DisplayArtist, ", ")
+		if !meta.Held(c.AudioTrack.Web30SPreviewDownloadURL) {
+			return []part{{content: text(words)}}
+		}
+		return []part{media("m.audio", words, c.AudioTrack.Web30SPreviewDownloadURL, "")}
+	case *slidetypes.MessageContentAISearchResponse:
+		lines := []string{c.MessageTextBody}
+		for _, source := range c.SearchSources {
+			lines = append(lines, strings.TrimSpace(source.SourceTitle+" "+meta.Link(source.SourceURL)))
+		}
+		if words := strings.TrimSpace(strings.Join(lines, "\n")); words != "" {
+			return []part{{content: text(words)}}
+		}
 	case *slidetypes.MessageContentXMA:
 		// A shared post, reel, story, or profile.
 		lines := []string{}
@@ -268,7 +280,18 @@ func contentOf(m *slidetypes.Message) []part {
 			add(x.HeaderTitleText)
 			add(x.TitleText)
 			add(x.XMATitle)
-			add(x.TargetURL)
+			add(x.SubtitleText)
+			add(x.CaptionBodyText)
+			add(meta.Link(x.TargetURL))
+			for _, link := range append([]string{x.TargetURL}, buttons(x)...) {
+				if at := meta.Spot(link); at != "" {
+					return []part{{content: object{"msgtype": "m.location", "body": strings.Join(lines, "\n"), "geo_uri": at}}}
+				}
+			}
+			if shared := sharedPost(x); shared != nil {
+				shared.content["body"] = strings.Join(lines, "\n")
+				return []part{*shared}
+			}
 		}
 		if len(lines) == 0 {
 			lines = []string{"shared something, open it on your phone"}
@@ -279,4 +302,36 @@ func contentOf(m *slidetypes.Message) []part {
 		return []part{{content: text(m.TextBody)}}
 	}
 	return []part{{content: object{"msgtype": "m.notice", "body": "something still cannot show, open it on your phone"}}}
+}
+
+func buttons(x *slidetypes.XMAContent) (links []string) {
+	for _, button := range x.CTAButtons {
+		if button != nil {
+			links = append(links, button.ActionURL)
+		}
+	}
+	return links
+}
+
+// sharedPost is the picture of a post or reel, or nil. A reel keeps its number
+// in place of a link, and is asked for when the person plays it.
+func sharedPost(x *slidetypes.XMAContent) *part {
+	image := x.PreviewImage
+	if image == nil || image.URL == "" && image.FallbackURL == "" {
+		image = x.XMAPreviewImage
+	}
+	if image == nil || meta.Story(x.TargetURL) {
+		return nil
+	}
+	url := image.URL
+	if url == "" {
+		url = image.FallbackURL
+	}
+	if !meta.Held(url) {
+		return nil
+	}
+	if post := reelOf(x.TargetURL, x.TargetID); post != "" {
+		return &part{content: object{"msgtype": "m.video", "filename": "reel", "still.click": true}, url: post, preview: url}
+	}
+	return &part{content: object{"msgtype": "m.image", "filename": "post"}, url: url, preview: url}
 }

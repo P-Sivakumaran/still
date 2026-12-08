@@ -2,8 +2,10 @@
 //! and the terminal and the pixel window both show those cells.
 
 mod settings;
+mod wide;
 
 use crate::brand;
+use crate::edit::{self, Editor, Step};
 use crate::files::{self, Outgoing};
 use crate::icons::Icon;
 use crate::input::{Key, Mods};
@@ -13,6 +15,7 @@ use crate::reel::{self, Film, Reel};
 use crate::private::printable;
 use crate::store::{Hit, Reach, Readers, Store, Summary, CHAT_WINDOW};
 use crate::theme::{self, Theme, THEMES};
+use crate::helper::SignIn;
 use crate::login;
 use crate::voice;
 use crate::whatsapp::{self, Ask, Mode, Net, Note, Photo};
@@ -27,6 +30,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+use wide::{is_pdf, Drawn, Wide};
 pub use settings::Wish;
 use settings::{Row as Setting, Settings};
 
@@ -37,18 +41,28 @@ const TEXT_MAX: usize = 80;
 const PIC_COLS: u32 = 40;
 const PIC_ROWS: u32 = 15;
 const MOST_HITS: usize = 50;
+/// Messages WhatsApp is told about at once. The newest stands for the older ones.
+const MOST_TOLD: usize = 200;
+/// How long WhatsApp has to confirm that before it is told again.
+const TOLD: Duration = Duration::from_secs(90);
 const EMOJI: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 /// The shortest thread pane with room to write.
 const WRITE_H: u16 = 12;
 const CURSOR: char = '▏';
 const WHEEL: i64 = 3;
+/// Most lines of a message being written that show at once.
+const SHEET_H: usize = 5;
+const DOUBLE: Duration = Duration::from_millis(crate::shelf::DOUBLE_CLICK_MS);
 const PLAYING: &str = "playing. esc stops";
+const ROLLING: &str = "playing. click for full size, esc stops";
 /// Messages from one person within this time share a heading.
 const GROUP_MS: i64 = 5 * 60 * 1000;
 /// Downloads the chat may have going by itself. The bridge's queue has room for eight, so one a person asks for gets in.
 const MOST_FETCHES: usize = 3;
 /// Anything that says it is larger waits for `o`.
 const MOST_AUTO: u64 = 8 * 1024 * 1024;
+/// The same for a video, when videos may load by themselves. The bridges stop any download here too.
+const MOST_FILM: u64 = 32 * 1024 * 1024;
 /// Decoded media kept for parts of the chat that are off the screen.
 const MOST_MEDIA: usize = 128 * 1024 * 1024;
 /// The eye in the window's own pixels, as a left and a right half. A terminal shows letters.
@@ -102,6 +116,8 @@ enum Linking {
     Wait(Net),
     /// The code to scan.
     Code(Vec<String>),
+    /// The sign-in window is open, or was closed.
+    Browser(Net, bool),
     /// The steps for copying a login, and what was wrong with the last try.
     Login(Net, String),
 }
@@ -110,7 +126,7 @@ impl Linking {
     fn net(&self) -> Option<Net> {
         match self {
             Linking::Pick => None,
-            Linking::Warn(net) | Linking::Wait(net) | Linking::Login(net, _) => Some(*net),
+            Linking::Warn(net) | Linking::Wait(net) | Linking::Browser(net, _) | Linking::Login(net, _) => Some(*net),
             Linking::Code(_) => Some(Net::WhatsApp),
         }
     }
@@ -119,9 +135,7 @@ impl Linking {
 /// A message being written. It belongs to one chat and goes nowhere else.
 struct Compose {
     room: String,
-    text: String,
-    /// Where the cursor is, in bytes.
-    at: usize,
+    text: Editor,
     /// The message being answered, by event id.
     reply: Option<String>,
     /// The message of yours being changed, by event id.
@@ -132,7 +146,7 @@ struct Compose {
     secret: Option<bool>,
     file: Option<Outgoing>,
     /// The text is the path of a file to attach. The message so far waits here.
-    path: Option<String>,
+    path: Option<Editor>,
 }
 
 /// What is being done to the picked message.
@@ -199,6 +213,8 @@ impl Pending {
 enum Arrival {
     Save(String),
     Play { video: bool },
+    /// Pages on the screen.
+    Read,
 }
 
 /// Starting a chat that is not in the list yet.
@@ -232,6 +248,41 @@ pub struct Placed {
     pub clip: Rect,
     /// A video that waits for a click.
     pub play: bool,
+}
+
+/// A chat that was read here, until WhatsApp has heard.
+struct Untold {
+    read: Value,
+    /// When it was last handed over, and how often.
+    asked: Option<Instant>,
+    tries: u8,
+}
+
+/// What the chat loads without a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loads {
+    Nothing,
+    Pictures,
+    /// Videos too. They loop without sound.
+    Videos,
+}
+
+impl Loads {
+    const ALL: [(Self, &str, &str); 3] = [
+        (Self::Nothing, "on click", "nothing loads until you click it"),
+        (Self::Pictures, "photos and gifs", "videos wait for a click"),
+        (Self::Videos, "videos too", "videos loop silently. click for sound"),
+    ];
+}
+
+/// Where the message being written was drawn.
+struct Sheet {
+    /// Empty when it is not on screen.
+    area: Rect,
+    /// The first line shown, when there are more than fit.
+    top: usize,
+    /// The cells a line wraps at.
+    width: usize,
 }
 
 /// An event id, and what came of its bytes.
@@ -279,6 +330,15 @@ pub struct App {
     viewing: Option<String>,
     /// That photo at full size once it has arrived, or why it has not. Only one is kept.
     full: Option<std::result::Result<Photo, String>>,
+    /// The map or PDF filling the screen.
+    wide: Option<Wide>,
+    /// Goes up whenever that should look different.
+    turn: u64,
+    /// The helper is at work on one.
+    drawing: bool,
+    drawn: (mpsc::Sender<Drawn>, mpsc::Receiver<Drawn>),
+    /// The sign-in window.
+    signing: Option<(Net, SignIn)>,
     compose: Option<Compose>,
     /// Unsent words, by chat. They are forgotten when still closes.
     drafts: HashMap<String, String>,
@@ -309,8 +369,19 @@ pub struct App {
     buttons: Vec<(Choice, Option<u64>)>,
     /// The writing line, where a click starts a message.
     writer: Option<Choice>,
+    /// The lines being written, as last drawn.
+    sheet: Sheet,
+    /// The last press there, when it was, and how many came in a row.
+    tapped: Option<((u16, u16), Instant, u8)>,
+    /// A press there is still held.
+    selecting: bool,
     /// How far the other people in the open chat got.
     readers: Readers,
+    /// Whether WhatsApp is told what was read here. Off until the person says so.
+    tells: bool,
+    /// What was read here and WhatsApp has not confirmed.
+    untold: Vec<Untold>,
+    told: u64,
     /// Whether to show that someone saw a message.
     shows_seen: bool,
     /// The only chat a search looks in.
@@ -355,10 +426,15 @@ pub struct App {
     pictures: HashMap<String, Option<RgbImage>>,
     /// Photos, gifs, and stickers in the open chat, or why one could not be had. Memory only.
     media: HashMap<String, std::result::Result<Reel, String>>,
+    loads: Loads,
+    /// Gifs and stickers a person clicked, because they do not load by themselves.
+    wanted: HashSet<String>,
     /// What is being downloaded or decoded for the chat, by event id.
     fetching: HashSet<String>,
     /// Downloads whose message changed on the way. Their bytes are dropped and asked for again.
     outdated: HashSet<String>,
+    /// The part of `fetching` whose bytes are here.
+    decoding: HashSet<String>,
     decoded: (mpsc::Sender<Decoded>, mpsc::Receiver<Decoded>),
     /// The media on screen, covered or not.
     shown: Vec<String>,
@@ -418,6 +494,11 @@ impl App {
             help_page: (0, 0),
             viewing: None,
             full: None,
+            wide: None,
+            turn: 0,
+            drawing: false,
+            drawn: mpsc::channel(),
+            signing: None,
             compose: None,
             drafts: HashMap::new(),
             sending: HashMap::new(),
@@ -435,7 +516,13 @@ impl App {
             accounts: Vec::new(),
             buttons: Vec::new(),
             writer: None,
+            sheet: Sheet { area: Rect::ZERO, top: 0, width: TEXT_MAX },
+            tapped: None,
+            selecting: false,
             readers: Readers::default(),
+            tells: false,
+            untold: Vec::new(),
+            told: 0,
             shows_seen: true,
             within: None,
             only: None,
@@ -463,8 +550,11 @@ impl App {
             checked: Instant::now(),
             pictures: HashMap::new(),
             media: HashMap::new(),
+            loads: Loads::Pictures,
+            wanted: HashSet::new(),
             fetching: HashSet::new(),
             outdated: HashSet::new(),
+            decoding: HashSet::new(),
             decoded: mpsc::channel(),
             shown: Vec::new(),
             moving: false,
@@ -489,12 +579,14 @@ impl App {
                 "theme" => drop(app.wear(&value)),
                 "compact" => app.tall = if value == "yes" { 2 } else { 3 },
                 "retro" => app.retro = value == "yes",
+                "media" => app.loads = Loads::ALL.iter().find(|(_, name, _)| *name == value).map_or(Loads::Pictures, |(loads, ..)| *loads),
                 "hide-window" => app.hides[0] = value == "yes",
                 "hide-panel" => app.hides[1] = value == "yes",
                 "folded" => app.folded = value == "yes",
                 "nudges" => app.nudges = value != "no",
                 "count" => app.counts = value != "no",
                 "seen-marks" => app.shows_seen = value != "no",
+                "tell-read" => app.tells = value == "yes",
                 "history-pin" => app.pin_later = value == "later",
                 _ if value == "yes" && name.starts_with("mute:") => drop(app.muted.insert(name[5..].to_string())),
                 _ if value == "yes" && name.starts_with("pin:") => drop(app.pinned.insert(name[4..].to_string())),
@@ -625,6 +717,11 @@ impl App {
                 let from = if net == Net::WhatsApp { String::new() } else { format!("{} ", net.name()) };
                 self.status = format!("{from}{}", printable(&text));
             }
+            Note::Read(n, done) => {
+                if done {
+                    self.untold.retain(|untold| untold.read["n"] != n);
+                }
+            }
             Note::Photo(id, photo) => {
                 if self.viewing.as_ref() == Some(&id) {
                     self.full = Some(photo);
@@ -632,7 +729,15 @@ impl App {
             }
             Note::File(id, file) => {
                 if let Some((_, arrival)) = self.saving.take_if(|(wanted, _)| *wanted == id) {
+                    if self.fetching.contains(&id) && !self.decoding.contains(&id) {
+                        // The chat was loading it too.
+                        match &file {
+                            Ok(bytes) => self.decode(id.clone(), bytes.clone()),
+                            Err(_) => drop(self.fetching.remove(&id)),
+                        }
+                    }
                     self.status = match (arrival, file) {
+                        (Arrival::Read, file) => self.read_pdf(&id, file),
                         (Arrival::Play { video: true }, Ok(bytes)) => self.roll(id, &bytes),
                         (Arrival::Play { .. }, Ok(bytes)) => {
                             // Or the end of a running video would stop this sound.
@@ -682,9 +787,14 @@ impl App {
                 }
             }
             Note::Code(code) => self.advance_linking(net, Linking::Code(code)),
-            Note::Login => self.advance_linking(net, Linking::Login(net, String::new())),
+            Note::Login => {
+                if self.linking.as_ref().is_some_and(|linking| linking.net() == Some(net)) {
+                    self.sign_in(net);
+                }
+            }
             Note::Linked => {
                 link.unlinked = false;
+                self.signing.take_if(|(signing, _)| *signing == net);
                 self.linking.take_if(|linking| linking.net() == Some(net));
             }
             Note::Unlinked => link.unlinked = true,
@@ -696,6 +806,32 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Opens the network's own sign-in page. Without a screen for it, the login is copied by hand.
+    fn sign_in(&mut self, net: Net) {
+        self.linking = Some(match SignIn::open(net) {
+            Ok(window) => {
+                self.signing = Some((net, window));
+                Linking::Browser(net, true)
+            }
+            Err(_) => Linking::Login(net, String::new()),
+        });
+    }
+
+    /// Hands the login to the bridge once the person has signed in. Returns whether the window is done.
+    fn signed_in(&mut self) -> bool {
+        let Some((net, login)) = self.signing.as_ref().and_then(|(net, window)| Some((*net, window.poll(Duration::ZERO)?))) else { return false };
+        self.signing = None;
+        let next = match (login, &self.links[net as usize].asks) {
+            (Some(login), Some(asks)) => {
+                let _ = asks.send(Ask::Login(login));
+                Linking::Wait(net)
+            }
+            _ => Linking::Browser(net, false),
+        };
+        self.advance_linking(net, next);
+        true
     }
 
     fn advance_linking(&mut self, net: Net, to: Linking) {
@@ -710,6 +846,7 @@ impl App {
         (link.notes, link.asks, link.live) = (None, None, false);
         let unlinked = link.unlinked;
         self.linking.take_if(|linking| linking.net() == Some(net));
+        self.signing.take_if(|(signing, _)| *signing == net);
         self.saving.take_if(|(id, _)| net.owns(id));
         self.fetching.retain(|id| !net.owns(id));
         self.outdated.retain(|id| !net.owns(id));
@@ -723,7 +860,7 @@ impl App {
             self.status = "The connection ended while sending. Check your phone before you send it again".to_string();
         }
         self.pending.retain(|pending| pending.stuck() || !net.owns(&pending.room));
-        if self.viewing.as_ref().is_some_and(|id| net.owns(id)) && self.full.is_none() {
+        if self.viewing.as_ref().is_some_and(|id| net.owns(id)) && self.full.is_none() && !matches!(self.wide, Some(Wide::Map { .. })) {
             self.full = Some(Err("The connection ended. Press r, then try again".to_string()));
         }
         match self.leaving {
@@ -747,9 +884,10 @@ impl App {
     }
 
     /// Decodes away from the screen, so a big photo does not hold up typing.
-    fn decode(&self, id: String, bytes: Vec<u8>) {
+    fn decode(&mut self, id: String, bytes: Vec<u8>) {
+        self.decoding.insert(id.clone());
         let ground = self.ground();
-        let moves = self.items.iter().any(|item| item.event_id == id && matches!(item.kind, Kind::Gif | Kind::Sticker));
+        let moves = self.items.iter().any(|item| item.event_id == id && matches!(item.kind, Kind::Gif | Kind::Sticker | Kind::Video));
         let done = self.decoded.0.clone();
         std::thread::spawn(move || {
             let reel = std::panic::catch_unwind(|| reel::decode(&bytes, moves, ground).map_err(|err| err.to_string()));
@@ -772,6 +910,25 @@ impl App {
         }
     }
 
+    /// Whether the chat loads this by itself. View-once media never does.
+    fn comes(&self, item: &Item) -> bool {
+        let most = match (item.kind, self.loads) {
+            (Kind::Location | Kind::File, _) | (_, Loads::Nothing) | (Kind::Video, Loads::Pictures) => return false,
+            (Kind::Video, _) => MOST_FILM,
+            _ => MOST_AUTO,
+        };
+        !item.by_click && item.open == OpenGate::OnRequest && item.size.is_none_or(|size| size <= most)
+    }
+
+    /// Whether a click is what starts this.
+    fn waits(&self, item: &Item) -> bool {
+        match item.kind {
+            Kind::Video => !matches!(self.media.get(&item.event_id), Some(Ok(_))) && self.video.as_ref().is_none_or(|(playing, _)| *playing != item.event_id),
+            Kind::Gif | Kind::Sticker => item.open == OpenGate::OnRequest && !self.comes(item) && !matches!(self.media.get(&item.event_id), Some(Ok(_))),
+            _ => false,
+        }
+    }
+
     /// Asks for what is on the screen, newest first. Nothing is asked for while still is out of sight.
     fn gather(&mut self) {
         if !self.looking || self.viewing.is_some() {
@@ -785,8 +942,12 @@ impl App {
                 break;
             }
             let Some(item) = self.items.iter().find(|item| item.event_id == *id) else { continue };
-            // A video is large, so it waits for a click.
-            if item.kind == Kind::Video || item.size.is_some_and(|size| size > MOST_AUTO) || self.media.contains_key(id) || self.fetching.contains(id) {
+            // One video at a time, so a photo someone opens does not wait for three.
+            let film = |id: &String| self.items.iter().any(|item| item.event_id == *id && item.kind == Kind::Video);
+            if item.kind == Kind::Video && self.fetching.iter().any(film) {
+                continue;
+            }
+            if !(self.comes(item) || self.wanted.contains(id)) || self.media.contains_key(id) || self.fetching.contains(id) {
                 continue;
             }
             if id.starts_with("$demo/") {
@@ -818,7 +979,7 @@ impl App {
             }
         }
         // A picture without sound is still worth seeing.
-        self.speaker.play(bytes).map_or_else(|err| format!("no sound: {err}"), |()| PLAYING.to_string())
+        self.speaker.play(bytes).map_or_else(|err| format!("no sound: {err}"), |()| ROLLING.to_string())
     }
 
     fn stop_video(&mut self) {
@@ -827,17 +988,28 @@ impl App {
         }
     }
 
-    /// Opens a photo, or starts or stops a video. False for anything else.
+    /// Opens a photo, gif, map, or PDF. Starts a video, and enlarges one that plays. False for anything else.
     fn open_media(&mut self, id: &str) -> bool {
         match self.items.iter().find(|item| item.event_id == id) {
+            Some(item) if !item.places.is_empty() => return self.open_map(id),
             Some(item) if item.open != OpenGate::OnRequest => return false,
+            Some(item) if is_pdf(item) => self.open_pdf(id.to_string()),
+            Some(item) if matches!(item.kind, Kind::Gif | Kind::Sticker) && matches!(self.media.get(id), Some(Ok(_))) => self.open_photo(id.to_string()),
             Some(item) if item.kind == Kind::Photo => self.open_photo(id.to_string()),
             Some(item) if item.kind == Kind::Video => {
                 if self.video.as_ref().is_some_and(|(playing, _)| playing == id) {
-                    self.stop_video();
-                    self.status = "stopped".to_string();
+                    // It goes on playing, as large as it fits.
+                    self.viewing = Some(id.to_string());
                 } else {
                     self.download(id.to_string(), Arrival::Play { video: true }, "Playing needs a live connection");
+                }
+            }
+            Some(item) if self.waits(item) => {
+                if id.starts_with("$demo/") || self.links.iter().any(|link| link.live && link.net.owns(id)) {
+                    self.media.remove(id);
+                    self.wanted.insert(id.to_string());
+                } else {
+                    self.status = "Playing needs a live connection".to_string();
                 }
             }
             _ => return false,
@@ -846,7 +1018,9 @@ impl App {
     }
 
     fn download(&mut self, id: String, arrival: Arrival, offline: &str) {
-        if self.ask(&id, Ask::File(id.clone())) {
+        // One that is already on its way is not asked for twice.
+        let coming = self.fetching.contains(&id) && !self.decoding.contains(&id);
+        if coming || self.ask(&id, Ask::File(id.clone())) {
             self.saving = Some((id, arrival));
             self.status = "downloading".to_string();
         } else {
@@ -969,7 +1143,7 @@ impl App {
         self.pane = Pane::Thread;
         self.write(pending.reply);
         if let Some(compose) = &mut self.compose {
-            (compose.at, compose.text) = (pending.words.len(), pending.words);
+            compose.text = pending.words.into();
         }
         self.status = match (pending.file, pending.state) {
             (Some(file), _) if file == "voice message" => "v records it again".to_string(),
@@ -1084,6 +1258,15 @@ impl App {
                     self.status = format!("{} is not linked", net.name());
                 }
                 self.linking = None;
+                self.signing = None;
+            }
+            (Linking::Browser(net, false), Key::Enter) => {
+                let net = *net;
+                self.sign_in(net);
+            }
+            (Linking::Browser(net, _), Key::Char('c')) => {
+                self.linking = Some(Linking::Login(*net, String::new()));
+                self.signing = None;
             }
             (Linking::Pick, Key::Char(c @ '1'..='3')) => {
                 let link = &self.links[c as usize - '1' as usize];
@@ -1127,13 +1310,24 @@ impl App {
                 changed = true;
             }
         }
+        if self.links[Net::WhatsApp as usize].live {
+            self.untold.retain(|untold| untold.tries < 10 || untold.asked.is_some_and(|asked| asked.elapsed() < TOLD));
+            for at in 0..self.untold.len() {
+                let untold = &self.untold[at];
+                if untold.asked.is_none_or(|asked| asked.elapsed() >= TOLD) && self.ask("!wa/", Ask::Read(untold.read.clone())) {
+                    (self.untold[at].asked, self.untold[at].tries) = (Some(Instant::now()), self.untold[at].tries + 1);
+                }
+            }
+        }
+        changed |= self.gather_wide() | self.signed_in();
         while let Ok((id, reel)) = self.decoded.1.try_recv() {
             self.fetching.remove(&id);
+            self.decoding.remove(&id);
             self.settle_media(id, reel);
             changed = true;
         }
         let quiet = self.speaker.finished();
-        let ours = self.status == PLAYING || self.status.starts_with("no sound");
+        let ours = self.status.starts_with("playing.") || self.status.starts_with("no sound");
         let mut over = quiet;
         if let Some((_, film)) = &mut self.video {
             let (news, ended) = film.step();
@@ -1146,8 +1340,11 @@ impl App {
             over = ended && !self.speaker.playing();
         }
         if over {
+            if self.video.as_ref().is_some_and(|(id, _)| Some(id) == self.viewing.as_ref()) {
+                self.close_photo();
+            }
             self.stop_video();
-            if self.status == PLAYING || self.status.starts_with("no sound") {
+            if self.status.starts_with("playing.") || self.status.starts_with("no sound") {
                 self.status = self.connection();
             }
             changed = true;
@@ -1214,6 +1411,7 @@ impl App {
                 self.close_photo();
                 self.stop_video();
                 self.media.clear();
+                self.wanted.clear();
                 self.stop_writing();
                 self.picked = None;
                 self.items.clear();
@@ -1322,32 +1520,51 @@ impl App {
     }
 
     fn photos(&self) -> Vec<&str> {
-        let can = |item: &&Item| item.kind == Kind::Photo && item.open == OpenGate::OnRequest;
+        let can = |item: &&Item| match item.kind {
+            Kind::Photo => item.open == OpenGate::OnRequest,
+            Kind::Gif | Kind::Sticker => matches!(self.media.get(&item.event_id), Some(Ok(_))),
+            _ => false,
+        };
         self.items.iter().filter(can).map(|item| item.event_id.as_str()).collect()
     }
 
     fn open_photo(&mut self, id: String) {
-        self.full = if id.starts_with("$demo/") {
+        self.wide = None;
+        let moves = self.items.iter().any(|item| item.event_id == id && matches!(item.kind, Kind::Gif | Kind::Sticker));
+        self.full = if moves {
+            // The one in the chat is all there is, and it goes on moving.
+            None
+        } else if id.starts_with("$demo/") {
             Some(Ok(Photo { image: crate::demo::hill(1600), bytes: Vec::new() }))
         } else if self.ask(&id, Ask::Photo(id.clone())) {
             None
         } else {
             Some(Err("Full size needs a live connection".to_string()))
         };
+        self.remember_thumb(&id);
+        self.viewing = Some(id);
+    }
+
+    /// The small preview is there while the rest is on its way.
+    fn remember_thumb(&mut self, id: &str) {
         if let Some(item) = self.items.iter().find(|item| item.event_id == id) {
             let decode = || item.thumb.as_deref().and_then(|bytes| preview::decode_thumbnail(bytes).ok());
-            self.pictures.entry(id.clone()).or_insert_with(decode);
+            self.pictures.entry(id.to_string()).or_insert_with(decode);
         }
-        self.viewing = Some(id);
     }
 
     fn close_photo(&mut self) {
         self.viewing = None;
         self.full = None;
+        self.wide = None;
+        self.turn += 1;
     }
 
     /// Keys while a photo fills the screen.
     fn photo_key(&mut self, key: Key) -> Result<()> {
+        if self.wide_key(key) {
+            return Ok(());
+        }
         let by = match key {
             Key::Left | Key::Up | Key::Char('h' | 'k') => -1,
             Key::Right | Key::Down | Key::Char('l' | 'j') => 1,
@@ -1376,6 +1593,11 @@ impl App {
 
     /// Writes the original file to Downloads. Nothing is ever saved without this key.
     fn save_photo(&mut self) {
+        let item = self.items.iter().find(|item| Some(&item.event_id) == self.viewing.as_ref());
+        if let Some(item) = item.filter(|item| matches!(item.kind, Kind::Video | Kind::Gif | Kind::Sticker)) {
+            let (id, name) = (item.event_id.clone(), file_name(item));
+            return self.download(id, Arrival::Save(name), "Downloading needs a live connection");
+        }
         let Some(Ok(photo)) = &self.full else { return };
         if photo.bytes.is_empty() {
             self.status = "demo photos are not saved".to_string();
@@ -1418,7 +1640,7 @@ impl App {
         self.viewing.is_some()
     }
 
-    /// A chat counts as read here when its newest line is in front of the person. WhatsApp is not told.
+    /// A chat counts as read here when its newest line is in front of the person. WhatsApp is told only when the person turned that on.
     fn seen(&mut self) -> Result<()> {
         if self.pane != Pane::Thread || self.up > 0 || !self.looking || self.settings.is_some() || self.linking.is_some() {
             return Ok(());
@@ -1433,6 +1655,12 @@ impl App {
                 self.new_from = theirs.nth(chat.unread as usize - 1).map(|item| item.event_id.clone());
                 self.laid_out = 0;
             }
+            if self.tells && Net::WhatsApp.owns(&chat.room_id) {
+                let new = self.items.iter().rev().filter(|item| !item.mine).take((chat.unread as usize).min(MOST_TOLD));
+                let messages: Vec<Value> = new.map(|item| json!({"id": item.event_id, "sender": item.sender})).collect();
+                self.told += 1;
+                self.untold.push(Untold { read: json!({"n": self.told, "chat": chat.room_id, "messages": messages}), asked: None, tries: 0 });
+            }
             chat.unread = 0;
             self.store.mark_seen(&chat.room_id)?;
         }
@@ -1441,6 +1669,8 @@ impl App {
 
     pub fn look(&mut self, looking: bool) -> Result<()> {
         self.looking = looking;
+        // The end of a press may have gone to another window.
+        self.selecting &= looking;
         self.seen()
     }
 
@@ -1478,7 +1708,7 @@ impl App {
         let Some(room) = self.open.clone() else { return };
         let text = self.drafts.remove(&room).unwrap_or_default();
         self.unpick();
-        self.compose = Some(Compose { room, at: text.len(), text, reply, edit: None, fresh: false, secret: None, file: None, path: None });
+        self.compose = Some(Compose { room, text: text.into(), reply, edit: None, fresh: false, secret: None, file: None, path: None });
     }
 
     fn stop_writing(&mut self) {
@@ -1488,7 +1718,7 @@ impl App {
             }
             let text = compose.path.unwrap_or(compose.text);
             if !text.trim().is_empty() {
-                self.drafts.insert(compose.room, text);
+                self.drafts.insert(compose.room, text.into());
             }
         }
     }
@@ -1499,9 +1729,12 @@ impl App {
             return;
         }
         let text: String = text.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(|line| printable(&line.replace('\t', " "))).collect::<Vec<_>>().join("\n");
+        // A copied picture has no text, and must not delete what is selected.
+        if text.is_empty() {
+            return;
+        }
         if let Some(compose) = &mut self.compose {
-            compose.text.insert_str(compose.at, &text);
-            compose.at += text.len();
+            compose.text.insert(&text);
         } else if self.typing {
             self.filter.push_str(&one_line(&text));
             self.look_up = true;
@@ -1527,16 +1760,14 @@ impl App {
     }
 
     fn write_key(&mut self, key: Key, mods: Mods) -> Result<()> {
+        if self.edit_key(key, mods)? {
+            return Ok(());
+        }
         let Some(compose) = &mut self.compose else { return Ok(()) };
-        let before = compose.text[..compose.at].grapheme_indices(true).next_back().map_or(0, |(at, _)| at);
         match key {
-            Key::Enter if mods.alt => {
-                compose.text.insert(compose.at, '\n');
-                compose.at += 1;
-            }
+            Key::Enter if mods.alt => compose.text.insert("\n"),
             Key::Enter if compose.path.is_some() => {
                 let typed = std::mem::replace(&mut compose.text, compose.path.take().unwrap_or_default());
-                compose.at = compose.text.len();
                 if !typed.trim().is_empty() {
                     attach(compose, &files::typed_path(&typed), &mut self.status);
                 }
@@ -1549,29 +1780,133 @@ impl App {
             }
             Key::Esc if compose.path.is_some() => {
                 compose.text = compose.path.take().unwrap_or_default();
-                compose.at = compose.text.len();
             }
             Key::Esc => self.stop_writing(),
-            Key::Backspace => {
-                compose.text.replace_range(before..compose.at, "");
-                compose.at = before;
-            }
-            Key::Left => compose.at = before,
-            Key::Right => compose.at += compose.text[compose.at..].graphemes(true).next().map_or(0, str::len),
-            Key::Home => compose.at = 0,
-            Key::End => compose.at = compose.text.len(),
             Key::Tab if compose.edit.is_some() || compose.fresh => {}
             Key::Tab if compose.path.is_none() => {
                 compose.path = Some(std::mem::take(&mut compose.text));
-                compose.at = 0;
             }
             Key::PageUp | Key::Up => return self.scroll(WHEEL),
             Key::PageDown | Key::Down => return self.scroll(-WHEEL),
-            Key::Space => self.paste(" "),
-            Key::Char(c) => self.paste(c.encode_utf8(&mut [0; 4])),
-            Key::Tab => {}
+            Key::Space => compose.text.type_in(" "),
+            Key::Char(c) => {
+                let letter = printable(c.encode_utf8(&mut [0; 4]));
+                if !letter.is_empty() {
+                    compose.text.type_in(&letter);
+                }
+            }
+            _ => {}
         }
         Ok(())
+    }
+
+    /// Keys that move the cursor, select, or delete, as in any Mac text field. A terminal keeps
+    /// Command for itself, so Control does the same there. Returns whether `key` was one.
+    fn edit_key(&mut self, key: Key, mods: Mods) -> Result<bool> {
+        let width = self.sheet.width;
+        let Some(text) = self.compose.as_mut().map(|compose| &mut compose.text) else { return Ok(false) };
+        let many = edit::rows(text, width).len() > 1;
+        let step = match (key, mods.logo, mods.ctrl, mods.alt) {
+            (Key::Char('z' | 'Z'), true, false, false) if mods.shift => {
+                text.redo();
+                return Ok(true);
+            }
+            (Key::Char('y'), false, true, false) => {
+                text.redo();
+                return Ok(true);
+            }
+            (Key::Char('z'), true, false, false) | (Key::Char('z'), false, true, false) => {
+                text.undo();
+                return Ok(true);
+            }
+            (Key::Char('a'), true, false, false) => {
+                text.select_all();
+                return Ok(true);
+            }
+            (Key::Char(c @ ('c' | 'x')), true, false, false) => {
+                if let Some(words) = text.selected() {
+                    match files::copy(words) {
+                        Ok(()) if c == 'x' => text.insert(""),
+                        Ok(()) => {}
+                        Err(err) => self.status = err.to_string(),
+                    }
+                }
+                return Ok(true);
+            }
+            (Key::Backspace, false, false, false) => return Ok(erase(text, Step::Left)),
+            (Key::Delete, false, false, false) | (Key::Char('d'), false, true, false) => return Ok(erase(text, Step::Right)),
+            (Key::Backspace, false, false, true) | (Key::Char('w'), false, true, false) => return Ok(erase(text, Step::WordLeft)),
+            (Key::Delete | Key::Char('d'), false, false, true) => return Ok(erase(text, Step::WordRight)),
+            (Key::Backspace, true, false, false) | (Key::Char('u'), false, true, false) => return Ok(erase(text, Step::LineStart(width))),
+            (Key::Delete, true, false, false) | (Key::Char('k'), false, true, false) => return Ok(erase(text, Step::LineEnd(width))),
+            (Key::Left, false, false, false) => Step::Left,
+            (Key::Right, false, false, false) => Step::Right,
+            // Option with an arrow, as Terminal sends it.
+            (Key::Left | Key::Char('b'), false, false, true) => Step::WordLeft,
+            (Key::Right | Key::Char('f'), false, false, true) => Step::WordRight,
+            (Key::Left, true, false, false) | (Key::Char('a'), false, true, false) => Step::LineStart(width),
+            (Key::Right, true, false, false) | (Key::Char('e'), false, true, false) => Step::LineEnd(width),
+            (Key::Home, false, false, false) | (Key::Up, true, false, false) => Step::Start,
+            (Key::End, false, false, false) | (Key::Down, true, false, false) => Step::End,
+            // On one line, these scroll the chat.
+            (Key::Up, false, false, false) if many || mods.shift => Step::Up(width),
+            (Key::Down, false, false, false) if many || mods.shift => Step::Down(width),
+            _ => return Ok(false),
+        };
+        text.go(step, mods.shift);
+        Ok(true)
+    }
+
+    /// Where in the text a cell of the writing lines is. Above or below them is one line further.
+    /// A selection takes all of a line, where the cursor alone stops before its last letter.
+    fn spot(&self, x: u16, y: u16, select: bool) -> Option<usize> {
+        let text = &self.compose.as_ref()?.text;
+        let area = self.sheet.area;
+        let rows = edit::rows(text, self.sheet.width);
+        let row = if y < area.y { self.sheet.top.saturating_sub(1) } else { self.sheet.top + usize::from((y - area.y).min(area.height)) };
+        // Below the last line is the end.
+        let Some(row) = rows.get(row) else { return Some(text.len()) };
+        let x = usize::from(x.saturating_sub(area.x));
+        let cells = cells(&text[row.clone()]);
+        if let Some((piece, _, _)) = cells.iter().find(|(_, from, wide)| (*from..from + wide).contains(&x)) {
+            return Some(row.start + piece.start);
+        }
+        // Past the end of a wrapped line is before the space it wrapped at.
+        let wrapped = !select && rows.iter().any(|next| next.start == row.end && next.start > row.start);
+        Some(if wrapped { row.start + text[row.clone()].grapheme_indices(true).next_back().map_or(0, |(at, _)| at) } else { row.end })
+    }
+
+    /// A press in the writing lines. Two pick a word, three a paragraph. Shift selects up to here.
+    fn press_text(&mut self, x: u16, y: u16, shift: bool) {
+        let Some(at) = self.spot(x, y, shift) else { return };
+        let Some(compose) = &mut self.compose else { return };
+        let again = self.tapped.filter(|(spot, when, _)| *spot == (x, y) && when.elapsed() < DOUBLE).map_or(0, |(_, _, times)| times % 3);
+        self.tapped = Some(((x, y), Instant::now(), again + 1));
+        self.selecting = again == 0;
+        match again {
+            0 => compose.text.put(at, shift),
+            1 => compose.text.select(compose.text.word(at)),
+            _ => compose.text.select(compose.text.paragraph(at)),
+        }
+    }
+
+    /// The pointer moved. While a press in the writing lines is held, that selects. Returns whether it did.
+    pub fn drag(&mut self, x: u16, y: u16) -> bool {
+        if !self.selecting || self.sheet.area.is_empty() {
+            return false;
+        }
+        if let Some(at) = self.spot(x, y, true)
+            && let Some(compose) = &mut self.compose
+            && compose.text.at() != at
+        {
+            compose.text.put(at, true);
+            return true;
+        }
+        false
+    }
+
+    pub fn release(&mut self) {
+        self.selecting = false;
     }
 
     /// Opening a chat is the start of a message, unless an old draft is there: a second enter would send that.
@@ -1612,7 +1947,7 @@ impl App {
         if compose.fresh {
             return self.send_fresh(compose);
         }
-        let mut message = json!({"text": compose.text});
+        let mut message = json!({"text": compose.text.as_str()});
         if let Some(item) = self.items.iter().find(|item| Some(&item.event_id) == compose.reply.as_ref()) {
             message["reply"] = target(item);
         }
@@ -1622,13 +1957,13 @@ impl App {
         self.up = 0;
         // Ready for the next one. If this fails, its words come back here.
         self.write(None);
-        self.send(&compose.room, message, compose.text)
+        self.send(&compose.room, message, compose.text.into())
     }
 
     /// Sends the first message of a chat. A failure puts the composer back with the same choice.
     fn send_fresh(&mut self, compose: Compose) -> Result<()> {
         let room = compose.room.clone();
-        let words = compose.text.clone();
+        let words = compose.text.to_string();
         let mut message = json!({"text": words, "new": true});
         if let Some(secret) = compose.secret {
             message["secret"] = json!(secret);
@@ -1654,7 +1989,7 @@ impl App {
     fn send_edit(&mut self, compose: Compose) -> Result<()> {
         let Some(id) = compose.edit.clone() else { return Ok(()) };
         let room = compose.room.clone();
-        let words = compose.text.clone();
+        let words = compose.text.to_string();
         let Some(item) = self.items.iter().find(|item| item.event_id == id && item.mine && item.kind == Kind::Text) else {
             self.status = "you can only edit your own messages".to_string();
             return Ok(());
@@ -1779,8 +2114,7 @@ impl App {
             Ok(file) => {
                 self.compose = Some(Compose {
                     room,
-                    at: 0,
-                    text: String::new(),
+                    text: Editor::default(),
                     reply: None,
                     edit: None,
                     fresh: false,
@@ -1908,8 +2242,7 @@ impl App {
         let text = self.drafts.remove(&room).unwrap_or_default();
         self.compose = Some(Compose {
             room,
-            at: text.len(),
-            text,
+            text: text.into(),
             reply: None,
             edit: None,
             fresh: true,
@@ -1963,14 +2296,14 @@ impl App {
             (_, Key::Char('i')) if item.mine && item.kind == Kind::Text => {
                 let (room, id, text) = (item.room_id.clone(), item.event_id.clone(), item.text.clone().unwrap_or_default());
                 self.unpick();
-                self.compose = Some(Compose { room, at: text.len(), text, reply: None, edit: Some(id), fresh: false, secret: None, file: None, path: None });
+                self.compose = Some(Compose { room, text: text.into(), reply: None, edit: Some(id), fresh: false, secret: None, file: None, path: None });
             }
             (_, Key::Char('i')) => self.status = "you can only edit your own messages".to_string(),
             (_, Key::Char('y')) => {
                 self.status = files::copy(&item.blurb()).map_or_else(|err| err.to_string(), |()| "copied".to_string());
                 self.unpick();
             }
-            (_, Key::Char('o')) if item.open == OpenGate::OnRequest && matches!(item.kind, Kind::Photo | Kind::Video) => {
+            (_, Key::Char('o')) if self.enlarges(item) => {
                 let id = item.event_id.clone();
                 self.unpick();
                 self.open_media(&id);
@@ -1991,6 +2324,12 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether `o` shows this in still.
+    fn enlarges(&self, item: &Item) -> bool {
+        let gif = matches!(item.kind, Kind::Gif | Kind::Sticker) && matches!(self.media.get(&item.event_id), Some(Ok(_)));
+        !item.places.is_empty() || (item.open == OpenGate::OnRequest && (matches!(item.kind, Kind::Photo | Kind::Video) || gif || is_pdf(item) || self.waits(item)))
     }
 
     /// Picks a message and scrolls until it shows.
@@ -2141,6 +2480,7 @@ impl App {
                     self.start_writing();
                 }
             }
+            _ if (mods.ctrl || mods.logo || mods.alt) && self.compose.is_some() => drop(self.edit_key(key, mods)?),
             _ if mods.ctrl || mods.logo || mods.alt => {}
             _ if self.compose.is_some() => self.write_key(key, mods)?,
             _ if self.typing => self.type_key(key)?,
@@ -2195,8 +2535,10 @@ impl App {
                 }
             }
             Key::Char('o') if self.pane == Pane::Thread => {
-                let opens = |id: &&String| self.items.iter().any(|item| item.event_id == **id && matches!(item.kind, Kind::Photo | Kind::Video));
-                if let Some(id) = self.shown.iter().rev().find(opens).cloned() {
+                // The newest on the screen. A picture can be there without any words.
+                let seen = |at: usize| self.lines.iter().any(|(_, line)| *line == at) || self.shown.contains(&self.items[at].event_id);
+                let newest = (0..self.items.len()).rev().find(|at| self.enlarges(&self.items[*at]) && seen(*at));
+                if let Some(id) = newest.map(|at| self.items[at].event_id.clone()) {
                     self.open_media(&id);
                 }
             }
@@ -2278,6 +2620,11 @@ impl App {
     }
 
     pub fn wheel(&mut self, up: bool, x: u16, y: u16) -> Result<()> {
+        match self.wide {
+            Some(Wide::Map { .. }) => drop(self.wide_key(Key::Char(if up { '+' } else { '-' }))),
+            Some(Wide::Pages { .. }) => drop(self.wide_key(if up { Key::Up } else { Key::Down })),
+            None => {}
+        }
         if self.viewing.is_some() || self.linking.is_some() || self.beginning.is_some() {
             return Ok(());
         }
@@ -2295,6 +2642,11 @@ impl App {
     }
 
     pub fn click(&mut self, x: u16, y: u16) -> Result<()> {
+        self.click_with(x, y, false)
+    }
+
+    pub fn click_with(&mut self, x: u16, y: u16, shift: bool) -> Result<()> {
+        self.selecting = false;
         self.pointer = Some((x, y));
         if self.help {
             self.turn_help(true);
@@ -2337,6 +2689,13 @@ impl App {
             }
         }
         if self.viewing.is_some() {
+            let key = self.buttons.iter().find(|(spot, _)| y == spot.y && (spot.x..spot.x + spot.w).contains(&x)).map(|(spot, _)| spot.key);
+            if let Some(key) = key {
+                return self.photo_key(key);
+            }
+            if self.wide_click(x, y) {
+                return Ok(());
+            }
             self.close_photo();
             return self.seen();
         }
@@ -2347,6 +2706,12 @@ impl App {
         }
         if let Some((key, n)) = self.buttons.iter().find(|(spot, _)| y == spot.y && (spot.x..spot.x + spot.w).contains(&x)).map(|(spot, n)| (spot.key, *n)) {
             return self.press(key, n);
+        }
+        if self.sheet.area.contains((x, y).into()) {
+            self.typing = false;
+            self.pane = Pane::Thread;
+            self.press_text(x, y, shift);
+            return Ok(());
         }
         if self.writer.as_ref().is_some_and(|spot| y == spot.y && (spot.x..spot.x + spot.w).contains(&x)) {
             return self.press(Key::Enter, None);
@@ -2517,8 +2882,12 @@ impl App {
                 Kind::Photo | Kind::Gif | Kind::Sticker if size.is_some() => item.caption.clone().unwrap_or_default(),
                 Kind::Video if size.is_some() => {
                     let long = item.duration_ms.map_or(String::new(), |ms| format!(" {}:{:02}", ms / 60_000, ms / 1000 % 60));
-                    format!("video{long}\n{}", item.caption.as_deref().unwrap_or(""))
+                    let sound = if self.comes(item) { ", click for sound" } else { "" };
+                    format!("video{long}{sound}\n{}", item.caption.as_deref().unwrap_or(""))
                 }
+                Kind::Location if size.is_some() => item.blurb(),
+                Kind::File if size.is_some() => [item.filename.as_deref(), item.caption.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n"),
+                Kind::Text if !item.places.is_empty() => format!("{}\n[map, o opens it]", item.blurb()),
                 _ => signed(item).1,
             };
             // The picture stands before the first line, and the rest line up with it.
@@ -2527,7 +2896,7 @@ impl App {
             let pad = if icon.is_some() { "   " } else { "" };
             let color = if found {
                 look.accent
-            } else if item.kind == Kind::Text || item.caption.is_some() { look.text } else { look.dim };
+            } else if matches!(item.kind, Kind::Text | Kind::Location) || item.caption.is_some() { look.text } else { look.dim };
             for line in body.lines() {
                 lines.extend(wrap(&one_line(line), text_w).into_iter().map(|text| (icon.take(), format!("{pad}{text}"), Style::new().fg(color))));
             }
@@ -2552,6 +2921,14 @@ impl App {
     /// The cells a picture takes. Without a preview it is a guess until the download says.
     fn room_for(&self, item: &Item, most: u32) -> Option<(u16, u16)> {
         let small = if item.kind == Kind::Sticker { 16 } else { PIC_COLS };
+        if item.kind == Kind::Location {
+            // A map that was opened takes the place of the small one, and has another shape.
+            let (w, h) = match self.media.get(&item.event_id) {
+                Some(Ok(reel)) => reel.at(Duration::ZERO).dimensions(),
+                _ => item.thumb.as_deref().and_then(dimensions).or((!item.places.is_empty()).then_some((3, 2)))?,
+            };
+            return Some(picture_cells(w, h, most.min(small)));
+        }
         if let Some((w, h)) = item.thumb.as_deref().and_then(dimensions) {
             return Some(picture_cells(w, h, most.min(small)));
         }
@@ -2559,11 +2936,12 @@ impl App {
             return None;
         }
         match (item.kind, self.media.get(&item.event_id)) {
-            (Kind::Photo | Kind::Gif | Kind::Sticker, Some(Ok(reel))) => {
+            (Kind::Photo | Kind::Gif | Kind::Sticker | Kind::Video, Some(Ok(reel))) => {
                 let (w, h) = reel.at(Duration::ZERO).dimensions();
                 Some(picture_cells(w, h, most.min(small)))
             }
-            (_, Some(Err(_))) => None,
+            // A video without a preview can still be clicked.
+            (kind, Some(Err(_))) if kind != Kind::Video => None,
             (Kind::Photo | Kind::Gif | Kind::Video, _) => Some(picture_cells(4, 3, most.min(small))),
             (Kind::Sticker, _) => Some(picture_cells(1, 1, most.min(small))),
             _ => None,
@@ -2580,6 +2958,7 @@ impl App {
         self.choices.clear();
         self.buttons.clear();
         self.writer = None;
+        self.sheet.area = Rect::ZERO;
         self.back = None;
         self.eye = None;
         self.sizer = None;
@@ -3016,16 +3395,16 @@ impl App {
                     let decode = || item.thumb.as_deref().and_then(|bytes| preview::decode_thumbnail(bytes).ok());
                     self.pictures.entry(item.event_id.clone()).or_insert_with(decode);
                     self.moving |= matches!(self.media.get(&item.event_id), Some(Ok(reel)) if reel.moves());
-                    let play = item.kind == Kind::Video && self.video.as_ref().is_none_or(|(playing, _)| *playing != item.event_id);
+                    let play = self.waits(item);
                     let Some(image) = self.inline(&item.event_id) else {
                         // An empty frame that says what belongs in it.
                         put(buf, left, y, &" ".repeat(usize::from(*cols)), usize::from(*cols), Style::new().bg(look.lift));
                         if *part == rows / 2 {
-                            let label = if play { "▶".to_string() } else { item.kind.label().to_ascii_lowercase() };
+                            let label = if play { "▶".to_string() } else if item.kind == Kind::Location { "map, click to load".to_string() } else { item.kind.label().to_ascii_lowercase() };
                             let x = left + cols.saturating_sub(label.width() as u16) / 2;
                             put(buf, x, y, &label, usize::from(*cols), Style::new().fg(look.dim).bg(look.lift));
                         }
-                        if play && (*part == 0 || line == 0) {
+                        if (play || matches!(item.kind, Kind::Photo | Kind::Location)) && (*part == 0 || line == 0) {
                             let top = i32::from(y) - i32::from(*part);
                             self.placed.push(Placed { event_id: item.event_id.clone(), x: left, top, cols: *cols, rows: *rows, clip: inner, play });
                         }
@@ -3093,14 +3472,32 @@ impl App {
     fn draw_writing(&mut self, buf: &mut Buffer, area: Rect) -> u16 {
         let look = self.theme();
         let width = usize::from(area.width);
-        let lines = match &self.compose {
+        // The text of each line, and whether the cursor is on one of its letters.
+        let mut marks = Vec::new();
+        let lines: Vec<String> = match &self.compose {
             Some(compose) => {
-                let (before, after) = compose.text.split_at(compose.at);
-                let text = format!("{before}{CURSOR}{after}");
-                let lines: Vec<String> = text.split('\n').flat_map(|line| wrap(line, width.saturating_sub(2))).collect();
-                let cursor = lines.iter().position(|line| line.contains(CURSOR)).unwrap_or(0);
-                let from = (cursor + 1).saturating_sub(5);
-                lines.into_iter().skip(from).take(5).collect()
+                // One cell is left for the cursor after the last letter.
+                self.sheet.width = width.saturating_sub(3).max(1);
+                let rows = edit::rows(&compose.text, self.sheet.width);
+                let cursor = edit::row_of(&rows, compose.text.at());
+                // It scrolls only when the cursor would leave, so a click does not move the text.
+                let top = self.sheet.top.clamp((cursor + 1).saturating_sub(SHEET_H), cursor).min(rows.len().saturating_sub(SHEET_H));
+                self.sheet.top = top;
+                let end = |n: usize, row: &std::ops::Range<usize>| n == cursor && row.end == compose.text.at() && compose.text.selection().is_none();
+                let shown = rows.iter().enumerate().skip(top).take(SHEET_H);
+                let lines = shown.map(|(n, row)| {
+                    let mut line = compose.text[row.clone()].to_string();
+                    if end(n, row) {
+                        // Spaces that hang over the edge must not push it out of sight.
+                        while line.width() > self.sheet.width && line.ends_with(' ') {
+                            line.pop();
+                        }
+                        line.push(CURSOR);
+                    }
+                    marks.push((row.clone(), n == cursor && !end(n, row)));
+                    line
+                });
+                lines.collect()
             }
             None => {
                 let shown = |draft: &String| if self.covered() { hidden(draft.width()) } else { one_line(draft) };
@@ -3132,10 +3529,23 @@ impl App {
             }
         }
         let color = if self.compose.is_some() { look.text } else { look.dim };
-        for line in lines {
+        if self.compose.is_some() {
+            self.sheet.area = Rect { x: area.x + 2, y: y + 1, width: area.width.saturating_sub(2), height: lines.len() as u16 }.intersection(area);
+        }
+        for (n, line) in lines.iter().enumerate() {
             y += 1;
             put(buf, area.x, y, ">", 1, Style::new().fg(if self.compose.is_some() { look.accent } else { look.rule }));
-            put(buf, area.x + 2, y, &line, width - 2, Style::new().fg(color));
+            put(buf, area.x + 2, y, line, width - 2, Style::new().fg(color));
+            let (Some(compose), Some((row, on))) = (&self.compose, marks.get(n)) else { continue };
+            let chosen = compose.text.selection();
+            for (piece, from, wide) in cells(line) {
+                let at = row.start + piece.start;
+                let picked = chosen.as_ref().is_some_and(|chosen| chosen.contains(&at));
+                if picked || (*on && chosen.is_none() && at == compose.text.at()) {
+                    let spot = Rect { x: area.x + 2 + from as u16, y, width: wide as u16, height: 1 };
+                    buf.set_style(spot.intersection(area), Style::new().fg(look.on_accent).bg(look.accent));
+                }
+            }
         }
         if self.compose.is_none() && pieces.is_empty() {
             // After "attach" in the list, so that one wins.
@@ -3160,15 +3570,33 @@ impl App {
         let who = if item.mine { "you".to_string() } else { item.speaker() };
         let [_, time, ..] = self.store.local_time(item.ts)?;
         let wide = usize::from(area.right().saturating_sub(x));
-        let title = format!("{}  {time}  {place} of {}", one_line(&who), photos.len());
+        let count = match &self.wide {
+            Some(Wide::Pages { page, pages, .. }) if *pages > 0 => format!("page {page} of {pages}"),
+            None if place > 0 => format!("{place} of {}", photos.len()),
+            _ => String::new(),
+        };
+        let title = format!("{}  {time}  {count}", one_line(&who));
         put(buf, x, area.y, &cut(&title, wide), wide, Style::new().fg(look.accent).add_modifier(Modifier::BOLD));
         let under = match &self.full {
+            None if matches!(self.wide, Some(Wide::Map { .. })) => "Asking Apple for the map".to_string(),
+            None if self.wide.is_some() => "Opening the PDF".to_string(),
+            None if item.kind != Kind::Photo => one_line(item.caption.as_deref().unwrap_or("")),
             None => "Loading full size".to_string(),
+            Some(Ok(_)) if self.wide.is_some() => one_line(&item.blurb()),
             Some(Err(why)) => why.clone(),
             Some(Ok(_)) => one_line(item.caption.as_deref().unwrap_or("")),
         };
-        let caption = usize::from(area.width).saturating_sub(2);
+        let mut caption = usize::from(area.width).saturating_sub(2);
+        let mut right = area.right();
+        for (word, key) in self.wide_choices().into_iter().rev() {
+            let w = word.len() as u16;
+            right = right.saturating_sub(w + 1);
+            put(buf, right, area.bottom() - 1, word, word.len(), Style::new().fg(look.on_accent).bg(look.accent));
+            self.buttons.push((Choice { x: right, y: area.bottom() - 1, w, key }, None));
+            caption = usize::from(right).saturating_sub(2);
+        }
         put(buf, 1, area.bottom() - 1, &cut(&under, caption), caption, Style::new().fg(look.text));
+        self.moving = matches!(self.media.get(&item.event_id), Some(Ok(reel)) if reel.moves()) && self.full.is_none();
         let room = Rect { y: area.y + 1, height: area.height - 2, ..area };
         let Some(image) = self.viewed() else { return Ok(()) };
         // The whole photo, as large as it fits. A cell is twice as tall as it is wide.
@@ -3199,6 +3627,10 @@ impl App {
             ("enter", "write, then send".to_string()),
             ("i", "edit your message".to_string()),
             ("alt enter", "new line while writing".to_string()),
+            ("shift arrows", "select. or drag over the text".to_string()),
+            ("alt arrows", "a word at a time".to_string()),
+            ("cmd a c x v", "select all, copy, cut, paste".to_string()),
+            ("cmd z", "undo. with shift, redo".to_string()),
             ("a", "attach a file".to_string()),
             ("s or click", "reply, react, or more".to_string()),
             ("o", "open or play".to_string()),
@@ -3261,6 +3693,12 @@ impl App {
     fn hint(&self, short: bool) -> &'static str {
         let editing = self.compose.as_ref().is_some_and(|compose| compose.edit.is_some());
         let asking = self.linking.is_some() || self.beginning.is_some() || self.history_pin.is_some();
+        match (&self.wide, short) {
+            (Some(Wide::Map { .. }), false) => return "arrows move   + - zoom   o Maps   esc close ",
+            (Some(Wide::Pages { .. }), false) => return "left/right pages   s save   esc close ",
+            (Some(Wide::Map { .. }), true) => return "+ -  o  esc ",
+            _ => {}
+        }
         match (self.viewing.is_some(), asking, editing, self.compose.is_some(), self.typing, self.pane, short) {
             (true, _, _, _, _, _, true) => "< >  s  esc ",
             (true, _, _, _, _, _, false) => "left/right more   s save   esc close ",
@@ -3322,7 +3760,7 @@ fn day_name(date: &str, weekday: &str, number: &str, month: &str) -> String {
 fn put_back(drafts: &mut HashMap<String, String>, compose: &mut Option<Compose>, room: String, text: String, edit: Option<String>) {
     if let Some(id) = edit {
         if compose.is_none() && !text.is_empty() {
-            *compose = Some(Compose { room, at: text.len(), text, reply: None, edit: Some(id), fresh: false, secret: None, file: None, path: None });
+            *compose = Some(Compose { room, text: text.into(), reply: None, edit: Some(id), fresh: false, secret: None, file: None, path: None });
         }
         return;
     }
@@ -3333,13 +3771,17 @@ fn give_back(drafts: &mut HashMap<String, String>, compose: &mut Option<Compose>
     match compose {
         Some(compose) if compose.room == room => {
             if compose.text.is_empty() && compose.path.is_none() {
-                compose.at = text.len();
-                compose.text = text;
+                compose.text = text.into();
             }
         }
         _ if text.is_empty() => {}
         _ => drop(drafts.entry(room).or_insert(text)),
     }
+}
+
+fn erase(text: &mut Editor, step: Step) -> bool {
+    text.erase(step);
+    true
 }
 
 fn attach(compose: &mut Compose, path: &std::path::Path, status: &mut String) {
@@ -3439,8 +3881,8 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
             let name = net.name();
             let how = match net {
                 Net::WhatsApp => ["still becomes a linked device on your account.", "enter shows the code     esc goes back"],
-                Net::Instagram => ["still uses Instagram the way its website does.", "enter shows the steps     esc goes back"],
-                Net::Messenger => ["still uses Messenger the way its website does.", "enter shows the steps     esc goes back"],
+                Net::Instagram => ["You sign in on Instagram's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
+                Net::Messenger => ["You sign in on Facebook's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
             };
             let mut lines = vec![
                 format!("Link {name}"),
@@ -3457,6 +3899,23 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
             lines
         }
         Linking::Wait(net) => vec![format!("Waiting for {}", net.name())],
+        Linking::Browser(net, open) => {
+            let name = if *net == Net::Messenger { "Facebook" } else { net.name() };
+            let mut lines = vec![format!("Sign in to {name}"), String::new()];
+            if *open {
+                lines.push("A window with the real sign-in page is open.".to_string());
+                lines.push("Sign in there. It closes by itself when you are done.".to_string());
+                lines.push("still does not read your password.".to_string());
+            } else {
+                lines.push("The window closed before you were signed in.".to_string());
+            }
+            lines.push(String::new());
+            if !open {
+                lines.push("enter opens it again".to_string());
+            }
+            lines.extend(["c  copy the login from a browser instead".to_string(), "esc goes back".to_string()]);
+            lines
+        }
         Linking::Login(net, wrong) => {
             let name = if *net == Net::Messenger { "Facebook" } else { net.name() };
             let mut lines = vec![format!("Copy your {name} login"), String::new()];
@@ -3623,6 +4082,33 @@ fn visual(text: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     out.into()
+}
+
+/// Each letter of a line, with the cell it is drawn in and how many it takes. Right-to-left
+/// words are found as they are seen. Joined Arabic letters can be a cell off.
+fn cells(text: &str) -> Vec<(std::ops::Range<usize>, usize, usize)> {
+    let mut pieces: Vec<_> = text.grapheme_indices(true).map(|(at, piece)| at..at + piece.len()).collect();
+    if VISUAL.get() && text.chars().any(|c| c >= '\u{590}') {
+        let info = unicode_bidi::BidiInfo::new(text, None);
+        if info.has_rtl() {
+            let mut seen = Vec::new();
+            for paragraph in &info.paragraphs {
+                let (levels, runs) = info.visual_runs(paragraph, paragraph.range.clone());
+                for run in runs {
+                    let within = pieces.iter().filter(|piece| run.contains(&piece.start)).cloned();
+                    if levels[run.start].is_ltr() { seen.extend(within) } else { seen.extend(within.rev()) }
+                }
+            }
+            pieces = seen;
+        }
+    }
+    let mut x = 0;
+    let place = |piece: std::ops::Range<usize>| {
+        let wide = text[piece.clone()].width();
+        x += wide;
+        (piece, x - wide, wide)
+    };
+    pieces.into_iter().map(place).collect()
 }
 
 fn cut(text: &str, width: usize) -> String {
@@ -3873,6 +4359,96 @@ mod tests {
         assert!(name.ends_with(".png") && dir.join(name).exists());
         assert!(save_new(&dir, b"#!/bin/sh").is_err(), "only pictures are saved");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_place_shows_its_map_and_asks_nobody_until_it_is_opened() {
+        let mut app = App::new(demo::store(1, 40).unwrap()).unwrap();
+        press(&mut app, &[Key::Enter]);
+        app.show("!demo/0".to_string()).unwrap();
+        let id = "$demo/0/33";
+        let text = screen(&mut app, 120, 130);
+        assert!(text.contains("East ridge car park") && app.shown.iter().any(|shown| shown == id), "{text}");
+        app.tick().unwrap();
+        assert!(!app.drawing && !app.media.contains_key(id) && !app.fetching.contains(id), "the small map came with the message");
+        let path = std::env::var("STILL_PICTURES").ok();
+        let shot = |app: &mut App, name: &str, (w, h): (u16, u16)| {
+            if let Some(path) = &path {
+                glyphs::snapshot(app, w, h).unwrap().save(format!("{path}/{name}.png")).unwrap();
+            }
+        };
+        shot(&mut app, "place", (120, 130));
+        screen(&mut app, 120, 130);
+        let placed = app.placed.iter().find(|placed| placed.event_id == id).map(|placed| (placed.x + 1, placed.top as u16 + 1)).unwrap();
+        app.click(placed.0, placed.1).unwrap();
+        assert!(screen(&mut app, 120, 42).contains("Asking Apple"));
+        app.tick().unwrap();
+        assert!(matches!(&app.full, Some(Ok(map)) if map.image.width() == 900) && app.media.contains_key(id));
+        let text = screen(&mut app, 120, 42);
+        assert!(text.contains("o Maps") && text.contains("East ridge"), "{text}");
+        shot(&mut app, "map", (120, 42));
+        shot(&mut app, "map-panel", (crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS));
+        for (w, h) in (1..130).step_by(9).flat_map(|w| (1..40).step_by(3).map(move |h| (w, h))) {
+            screen(&mut app, w, h);
+        }
+        screen(&mut app, 120, 42);
+        // Every way to look around keeps it open, and an old picture never replaces a newer one.
+        let turn = app.turn;
+        press(&mut app, &[Key::Char('+'), Key::Left, Key::Up]);
+        app.wheel(false, 60, 20).unwrap();
+        app.click(60, 20).unwrap();
+        assert!(app.viewing.is_some() && app.turn == turn + 5 && app.drawing);
+        while app.drawing {
+            app.tick().unwrap();
+        }
+        let esc = screen(&mut app, 120, 42).lines().nth(40).unwrap().find(" esc ").unwrap();
+        app.click(esc as u16 + 1, 40).unwrap();
+        assert!(app.viewing.is_none() && app.wide.is_none());
+        assert!(app.room_for(app.items.iter().find(|item| item.event_id == id).unwrap(), 80).is_some_and(|(cols, rows)| cols > rows * 2), "the chat keeps the bigger map");
+    }
+
+    #[test]
+    fn a_pdf_waits_for_its_file_and_an_old_one_is_dropped() {
+        let (mut app, asks, note) = linked();
+        let event = json!({"type": "m.room.message", "event_id": "$wa/1/PDF", "room_id": app.open, "sender": "@wa/1", "origin_server_ts": now_ms() + 9000,
+            "content": {"msgtype": "m.file", "body": "plan.pdf", "filename": "plan.pdf", "info": {"mimetype": "application/pdf"}}});
+        app.store.import_bridge(&json!({"events": [event]})).unwrap();
+        app.reload().unwrap();
+        while asks.try_recv().is_ok() {}
+        assert!(app.open_media("$wa/1/PDF") && matches!(asks.try_recv(), Ok(Ask::File(id)) if id == "$wa/1/PDF"));
+        assert!(screen(&mut app, 100, 30).contains("Opening the PDF"));
+        note.send(Note::File("$wa/1/PDF".to_string(), Err("gone".to_string()))).unwrap();
+        app.tick().unwrap();
+        assert!(screen(&mut app, 100, 30).contains("gone"));
+        press(&mut app, &[Key::Esc]);
+        app.open_media("$wa/1/PDF");
+        press(&mut app, &[Key::Esc]);
+        note.send(Note::File("$wa/1/PDF".to_string(), Ok(b"%PDF".to_vec()))).unwrap();
+        app.tick().unwrap();
+        assert!(app.viewing.is_none() && !app.drawing, "a closed PDF is not drawn");
+    }
+
+    #[test]
+    fn signing_in_can_be_tried_again_or_done_by_hand() {
+        let (mut app, _asks, _note) = linked();
+        for open in [true, false] {
+            app.linking = Some(Linking::Browser(Net::Messenger, open));
+            let text = screen(&mut app, crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS);
+            assert!(text.contains("Sign in to Facebook") && text.contains("esc goes back") && text.contains("enter opens it again") != open, "{text}");
+            if let Ok(path) = std::env::var("STILL_PICTURES") {
+                let panel = glyphs::snapshot(&mut app, crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS).unwrap();
+                panel.save(format!("{path}/signin-{open}.png")).unwrap();
+            }
+        }
+        press(&mut app, &[Key::Char('c')]);
+        assert!(matches!(app.linking, Some(Linking::Login(Net::Messenger, _))));
+        // A Mac that cannot open the window goes straight to the steps.
+        app.linking = Some(Linking::Wait(Net::Instagram));
+        app.hear(Net::Instagram, Note::Login);
+        assert!(matches!(app.linking, Some(Linking::Login(Net::Instagram, _))));
+        app.linking = None;
+        app.hear(Net::Instagram, Note::Login);
+        assert!(app.linking.is_none(), "no window opens for someone who left");
     }
 
     #[test]
@@ -4550,6 +5126,219 @@ mod tests {
     }
 
     #[test]
+    fn media_loads_by_itself_only_as_far_as_chosen() {
+        let (mut app, asks, _note) = linked();
+        let video = |info: Value| json!({"msgtype": "m.video", "body": "video", "filename": "video", "info": info});
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        demo::hill(96).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        media(&mut app, "$wa/1/F", video(json!({"duration": 65000, "size": 20_000_000})));
+        media(&mut app, "$wa/1/L", video(json!({"size": 90_000_000})));
+        let mut once = video(json!({}));
+        once["com.beeper.view_limited"] = json!({"type": "once"});
+        once["still.thumbnail"] = json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg.into_inner()));
+        media(&mut app, "$wa/1/O", once);
+        media(&mut app, "$wa/1/G", json!({"msgtype": "m.video", "body": "gif", "filename": "gif", "fi.mau.gif": true}));
+        media(&mut app, "$wa/1/P", json!({"msgtype": "m.image", "body": "photo", "filename": "photo"}));
+        app.look(true).unwrap();
+        let asked = |app: &mut App| {
+            screen(app, 100, 120);
+            app.tick().unwrap();
+            app.fetching.clear();
+            let mut ids: Vec<String> = asks.try_iter().filter_map(|ask| if let Ask::File(id) = ask { Some(id) } else { None }).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(asked(&mut app), ["$wa/1/G", "$wa/1/P"], "as it was before there was a choice");
+        app.change(Setting::Media, 1).unwrap();
+        assert!(screen(&mut app, 100, 120).contains("video 1:05, click for sound"));
+        assert_eq!(asked(&mut app), ["$wa/1/F", "$wa/1/G", "$wa/1/P"], "not view-once, and not a huge one");
+        // A preview that fails leaves the video where it can be clicked.
+        app.settle_media("$wa/1/F".to_string(), Err("no".to_string()));
+        screen(&mut app, 100, 120);
+        assert!(app.placed.iter().any(|placed| placed.event_id == "$wa/1/F" && placed.play));
+        app.settle_media("$wa/1/F".to_string(), Ok(demo::reel(Kind::Video).unwrap()));
+        screen(&mut app, 100, 120);
+        assert!(app.moving && app.placed.iter().any(|placed| placed.event_id == "$wa/1/F" && !placed.play));
+        app.change(Setting::Media, 1).unwrap();
+        assert_eq!(app.setting("media").unwrap().as_deref(), Some("on click"));
+        assert!(asked(&mut app).is_empty());
+        let spot = app.placed.iter().find(|placed| placed.event_id == "$wa/1/G" && placed.play).map(|placed| (placed.x + 1, placed.top as u16 + 1)).unwrap();
+        app.click(spot.0, spot.1).unwrap();
+        assert_eq!(asked(&mut app), ["$wa/1/G"], "only the one that was clicked");
+        app.fetching.insert("$wa/1/F".to_string());
+        app.open_media("$wa/1/F");
+        assert!(asks.try_recv().is_err() && app.saving.is_some(), "already on its way");
+        app.fetching.clear();
+        assert!(app.placed.iter().any(|placed| placed.event_id == "$wa/1/P"), "an empty photo can be clicked");
+    }
+
+    #[test]
+    fn words_are_selected_with_keys_and_the_pointer() {
+        let mut app = App::new(demo::store(3, 20).unwrap()).unwrap();
+        let (cmd, alt, shift) = (Mods { logo: true, ..Mods::default() }, Mods { alt: true, ..Mods::default() }, Mods { shift: true, ..Mods::default() });
+        let text = |app: &App| app.compose.as_ref().unwrap().text.to_string();
+        let chosen = |app: &App| app.compose.as_ref().unwrap().text.selected().unwrap_or("").to_string();
+        press(&mut app, &[Key::Enter, Key::Enter]);
+        app.paste("see you on friday");
+        app.key(Key::Char('a'), cmd).unwrap();
+        assert_eq!(chosen(&app), "see you on friday");
+        files::copy("").unwrap();
+        app.key(Key::Char('v'), cmd).unwrap();
+        press(&mut app, &[Key::Char('\u{202e}')]);
+        assert_eq!(chosen(&app), "see you on friday", "a copied picture deletes nothing");
+        app.key(Key::Char('c'), cmd).unwrap();
+        press(&mut app, &[Key::Char('N'), Key::Char('o')]);
+        assert_eq!(text(&app), "No");
+        app.key(Key::Char('z'), cmd).unwrap();
+        assert_eq!(text(&app), "see you on friday");
+        app.key(Key::Char('z'), Mods { shift: true, ..cmd }).unwrap();
+        app.key(Key::Char('v'), cmd).unwrap();
+        assert_eq!(text(&app), "Nosee you on friday");
+        app.key(Key::Backspace, cmd).unwrap();
+        app.paste("see you on friday");
+        app.key(Key::Left, Mods { shift: true, ..alt }).unwrap();
+        assert_eq!(chosen(&app), "friday");
+        app.key(Key::Char('x'), cmd).unwrap();
+        assert_eq!((text(&app).as_str(), files::pasted().unwrap().as_str()), ("see you on ", "friday"));
+        app.key(Key::Backspace, alt).unwrap();
+        app.key(Key::Left, shift).unwrap();
+        assert_eq!((text(&app).as_str(), chosen(&app).as_str()), ("see you ", " "));
+        // The pointer.
+        for wide in [100, 40] {
+            screen(&mut app, wide, 30);
+            let Rect { x, y, .. } = app.sheet.area;
+            app.click(x, y).unwrap();
+            assert!(app.drag(x + 3, y));
+            app.release();
+            assert!(!app.drag(x + 6, y));
+            assert_eq!(chosen(&app), "see");
+            let mut buf = Buffer::empty(Rect::new(0, 0, wide, 30));
+            app.draw(&mut buf).unwrap();
+            let lit = (x..x + 8).filter(|x| buf[(*x, y)].bg == app.theme().accent).count();
+            assert_eq!(lit, 3);
+            app.click_with(x + 7, y, true).unwrap();
+            assert_eq!(chosen(&app), "see you");
+            for (times, words) in [(1, ""), (2, "you"), (3, "see you ")] {
+                app.click(x + 5, y).unwrap();
+                assert_eq!(chosen(&app), words, "{times}");
+            }
+            app.tapped = None;
+        }
+        // Any text, at any size, under a pointer anywhere.
+        app.key(Key::Char('a'), cmd).unwrap();
+        app.paste("שלום abc مرحبا\n\n明日は👨‍👩‍👧 e\u{301} a-very-long-word-that-cannot-fit-on-one-line-of-a-small-panel      \nlast\nlast\nlast");
+        for visual in [true, false] {
+            VISUAL.set(visual);
+            for (wide, high) in [(20, 12), (20, 14), (40, 20)] {
+                screen(&mut app, wide, high);
+                for (x, y) in (0..wide + 2).flat_map(|x| (0..high + 2).map(move |y| (x, y))) {
+                    app.selecting = true;
+                    app.drag(x, y);
+                    screen(&mut app, wide, high);
+                }
+            }
+        }
+        VISUAL.set(false);
+        // On one line, up still scrolls the chat.
+        if app.compose.is_none() {
+            app.write(None);
+        }
+        app.key(Key::Char('a'), cmd).unwrap();
+        press(&mut app, &[Key::Char('b')]);
+        screen(&mut app, 100, 20);
+        press(&mut app, &[Key::Up]);
+        assert!(app.up > 0);
+    }
+
+    #[test]
+    fn a_sent_message_is_edited_with_the_same_keys() {
+        let mut app = App::new(demo::store(3, 20).unwrap()).unwrap();
+        press(&mut app, &[Key::Enter, Key::Enter]);
+        app.paste("first words");
+        press(&mut app, &[Key::Enter, Key::Esc]);
+        screen(&mut app, 100, 30);
+        press(&mut app, &[Key::Char('s'), Key::Char('i')]);
+        assert!(app.compose.as_ref().is_some_and(|compose| compose.edit.is_some() && compose.text == "first words"));
+        app.key(Key::Char('a'), Mods { logo: true, ..Mods::default() }).unwrap();
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 100, 30).unwrap().save(format!("{path}/selected.png")).unwrap();
+        }
+        app.paste("second");
+        press(&mut app, &[Key::Enter]);
+        let shown = screen(&mut app, 100, 30);
+        assert!(shown.contains("second") && !shown.contains("first words"), "{shown}");
+    }
+
+    #[test]
+    fn right_to_left_letters_are_found_where_they_are_seen() {
+        VISUAL.set(true);
+        assert_eq!(cells("אב").iter().map(|(piece, x, _)| (piece.start, *x)).collect::<Vec<_>>(), [(2, 0), (0, 1)]);
+        VISUAL.set(false);
+        assert_eq!(cells("a明b").iter().map(|(_, x, wide)| (*x, *wide)).collect::<Vec<_>>(), [(0, 1), (1, 2), (3, 1)]);
+    }
+
+    #[test]
+    fn whatsapp_hears_what_was_read_only_when_told_to() {
+        let (mut app, asks, note) = linked();
+        let room = "!wa/1@s.whatsapp.net";
+        let arrive = |app: &mut App, id: &str, sender: &str| {
+            let event = json!({"type": "m.room.message", "event_id": id, "room_id": room, "sender": sender, "origin_server_ts": now_ms() + 5000 + id.len() as i64, "content": {"msgtype": "m.text", "body": "hi"}});
+            app.store.import_bridge(&json!({"events": [event]})).unwrap();
+            app.reload().unwrap();
+            app.tick().unwrap();
+        };
+        let reads = || asks.try_iter().filter_map(|ask| if let Ask::Read(read) = ask { Some(read) } else { None }).collect::<Vec<_>>();
+        press(&mut app, &[Key::Enter]);
+        arrive(&mut app, "$wa/1/C", "@wa/1");
+        assert!(reads().is_empty(), "off until someone turns it on");
+        app.open_settings_at(Setting::Tell);
+        press(&mut app, &[Key::Enter]);
+        assert!(screen(&mut app, 100, 30).contains("blue ticks"));
+        press(&mut app, &[Key::Esc]);
+        assert!(!app.tells);
+        press(&mut app, &[Key::Enter, Key::Char('y'), Key::Esc]);
+        assert!(app.tells && app.setting("tell-read").unwrap().as_deref() == Some("yes"));
+        app.tick().unwrap();
+        assert!(reads().is_empty(), "nothing read before that is told");
+        app.links[0].live = false;
+        arrive(&mut app, "$wa/1/DD", "@wa/1");
+        assert!(reads().is_empty());
+        app.links[0].live = true;
+        app.tick().unwrap();
+        assert_eq!(reads(), [json!({"n": 1, "chat": room, "messages": [{"id": "$wa/1/DD", "sender": "@wa/1"}]})], "it waits for the connection");
+        note.send(Note::Read(1, false)).unwrap();
+        app.tick().unwrap();
+        assert!(reads().is_empty(), "not again at once");
+        app.untold[0].asked = Instant::now().checked_sub(TOLD);
+        app.tick().unwrap();
+        assert_eq!(reads().len(), 1, "a failure is tried again");
+        note.send(Note::Read(1, true)).unwrap();
+        app.tick().unwrap();
+        assert!(app.untold.is_empty());
+        app.look(false).unwrap();
+        arrive(&mut app, "$wa/1/EEE", "@wa/1");
+        assert!(reads().is_empty(), "nobody was looking");
+        // Read on the phone instead.
+        assert_eq!(app.unread(), 1);
+        let phone = |app: &mut App, receipt: Value| {
+            app.store.import_bridge(&json!({"receipts": [receipt]})).unwrap();
+            app.reload().unwrap();
+            app.unread()
+        };
+        assert_eq!(phone(&mut app, json!({"room": room, "mine": true, "ids": ["$wa/1/C", "$gone"], "person": "", "direct": false})), 1, "an older one moves nothing back");
+        assert_eq!(phone(&mut app, json!({"room": room, "mine": true, "ids": ["$wa/1/EEE"], "person": "", "direct": false})), 0);
+        arrive(&mut app, "$wa/1/FFFF", "@wa/1");
+        assert_eq!(phone(&mut app, json!({"room": room, "mine": true, "upto": now_ms()})), 1);
+        assert_eq!(phone(&mut app, json!({"room": room, "mine": true, "upto": now_ms() + 60_000})), 0, "marked as read in the phone's chat list");
+        app.look(true).unwrap();
+        app.tick().unwrap();
+        assert!(reads().is_empty(), "the phone already knows");
+        app.change(Setting::Tell, 0).unwrap();
+        arrive(&mut app, "$wa/1/GGGGG", "@wa/1");
+        assert!(!app.tells && reads().is_empty());
+    }
+
+    #[test]
     fn old_pictures_go_when_the_answer_or_look_changes() {
         let (mut app, _asks, _note) = linked();
         press(&mut app, &[Key::Enter]);
@@ -4611,6 +5400,70 @@ mod tests {
         app.tick().unwrap();
         assert!(app.video.is_none() && app.speaker.playing());
         assert_eq!(app.speaker.last(), Some(&b"OggS"[..]));
+    }
+
+    #[test]
+    fn a_playing_video_fills_the_screen_and_goes_back() {
+        let path = crate::private::scratch("film").join("a.mp4");
+        let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=20:duration=20"]).arg(&path).status();
+        if !made.is_ok_and(|made| made.success()) {
+            return;
+        }
+        let (mut app, asks, _note) = linked();
+        let event = json!({"type": "m.room.message", "event_id": "$wa/1/V", "room_id": app.open, "sender": "@wa/1", "origin_server_ts": now_ms() + 9000,
+            "content": {"msgtype": "m.video", "body": "clip", "info": {"mimetype": "video/mp4", "w": 1280, "h": 720}}});
+        app.store.import_bridge(&json!({"events": [event]})).unwrap();
+        app.reload().unwrap();
+        app.speaker.hold();
+        app.video = Some(("$wa/1/V".to_string(), Film::start(&std::fs::read(&path).unwrap()).unwrap()));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let frame = |app: &mut App, old: Option<RgbImage>| {
+            let began = Instant::now();
+            while app.viewed().is_none() || app.viewed() == old.as_ref() {
+                assert!(began.elapsed() < Duration::from_secs(10), "no new frame");
+                app.tick().unwrap();
+            }
+            app.viewed().cloned()
+        };
+        assert!(app.open_media("$wa/1/V") && app.viewing.is_some());
+        let first = frame(&mut app, None);
+        assert_eq!(first.as_ref().unwrap().dimensions(), (960, 540));
+        frame(&mut app, first);
+        screen(&mut app, 120, 42);
+        assert!(app.placed[0].cols > 100);
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 120, 42).unwrap().save(format!("{path}/film.png")).unwrap();
+        }
+        while asks.try_recv().is_ok() {}
+        press(&mut app, &[Key::Char('s')]);
+        assert!(matches!(asks.try_recv(), Ok(Ask::File(id)) if id == "$wa/1/V") && matches!(app.saving, Some((_, Arrival::Save(_)))));
+        app.saving = None;
+        app.loads = Loads::Videos;
+        let at = app.items.iter().position(|item| item.event_id == "$wa/1/V").unwrap();
+        assert!(app.comes(&app.items[at]));
+        app.items[at].by_click = true;
+        assert!(!app.comes(&app.items[at]), "a shared reel waits for a click");
+        press(&mut app, &[Key::Esc]);
+        assert!(app.viewing.is_none() && app.video.is_some(), "it goes on in the chat");
+        press(&mut app, &[Key::Esc]);
+        assert!(app.video.is_none());
+    }
+
+    #[test]
+    fn an_answer_with_places_keeps_its_words_and_opens_a_map() {
+        let (mut app, _asks, _note) = linked();
+        let event = json!({"type": "m.room.message", "event_id": "$demo/x", "room_id": app.open, "sender": "@wa/1", "origin_server_ts": now_ms() + 9000,
+            "content": {"msgtype": "m.text", "body": "Two *cafes*:\n- Blue\n- Red", "still.places": ["geo:51.5,-0.07", "geo:51.6,-0.08"]}});
+        app.store.import_bridge(&json!({"events": [event]})).unwrap();
+        app.reload().unwrap();
+        let text = screen(&mut app, 100, 30);
+        assert!(text.contains("Blue") && text.contains("[map, o opens it]"), "{text}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 100, 30).unwrap().save(format!("{path}/answer.png")).unwrap();
+        }
+        app.pane = Pane::Thread;
+        press(&mut app, &[Key::Char('o')]);
+        assert!(matches!(&app.wide, Some(Wide::Map { spots, .. }) if spots.len() == 2));
     }
 
     #[test]
@@ -4959,7 +5812,7 @@ mod tests {
         app.linking = Some(Linking::Warn(Net::Messenger));
         let text = screen(&mut app, crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS);
         let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        for line in login::ENCRYPTED.iter().chain(&["Messenger does not allow unofficial apps, and it can lock or ban an account that uses one.", "enter shows the steps", "esc goes back"]) {
+        for line in login::ENCRYPTED.iter().chain(&["Messenger does not allow unofficial apps, and it can lock or ban an account that uses one.", "enter opens the sign-in page", "esc goes back"]) {
             assert!(words.contains(line), "{line}: {text}");
         }
         let y = text.lines().position(|line| line.contains("esc goes back")).unwrap();

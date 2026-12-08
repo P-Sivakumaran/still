@@ -291,6 +291,7 @@ pub fn run_app(mut app: App) -> Result<()> {
                         ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
                         alt: key.modifiers.contains(KeyModifiers::ALT),
                         logo: key.modifiers.contains(KeyModifiers::SUPER),
+                        shift: key.modifiers.contains(KeyModifiers::SHIFT),
                     };
                     if let Some(named) = named_key(key.code)
                         && app.key(named, mods)?
@@ -301,7 +302,11 @@ pub fn run_app(mut app: App) -> Result<()> {
                 Event::Mouse(mouse) => match mouse.kind {
                     MouseEventKind::ScrollUp => app.wheel(true, mouse.column, mouse.row)?,
                     MouseEventKind::ScrollDown => app.wheel(false, mouse.column, mouse.row)?,
-                    MouseEventKind::Down(MouseButton::Left) => app.click(mouse.column, mouse.row)?,
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        app.click_with(mouse.column, mouse.row, mouse.modifiers.contains(KeyModifiers::SHIFT))?;
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => drop(app.drag(mouse.column, mouse.row)),
+                    MouseEventKind::Up(MouseButton::Left) => app.release(),
                     MouseEventKind::Moved => drop(app.hover(Some((mouse.column, mouse.row)))),
                     _ => {}
                 },
@@ -345,6 +350,7 @@ fn run_body(mut screen: Screen, mut feed: Feed) -> Result<()> {
                     ctrl: key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL),
                     alt: key.modifiers.contains(crossterm::event::KeyModifiers::ALT),
                     logo: key.modifiers.contains(crossterm::event::KeyModifiers::SUPER),
+                    shift: false,
                 };
                 let Some(named) = named_key(key.code) else { continue };
                 let action = input::on_key(named, mods);
@@ -420,6 +426,7 @@ fn named_key(code: crossterm::event::KeyCode) -> Option<input::Key> {
         KeyCode::Left => input::Key::Left,
         KeyCode::Right => input::Key::Right,
         KeyCode::Backspace => input::Key::Backspace,
+        KeyCode::Delete => input::Key::Delete,
         KeyCode::Char(' ') => input::Key::Space,
         KeyCode::Char(ch) => input::Key::Char(ch),
         _ => return None,

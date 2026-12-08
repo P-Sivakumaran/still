@@ -1,5 +1,6 @@
 //! Starts a bridge, gives it its key over a pipe, and saves what it says.
 
+use crate::helper::SignIn;
 use crate::login;
 use crate::private;
 use crate::store::Store;
@@ -44,7 +45,7 @@ impl Net {
     }
 
     /// The name of its folder, its Keychain item, its program, and its flag.
-    fn slug(self) -> &'static str {
+    pub fn slug(self) -> &'static str {
         match self {
             Net::WhatsApp => "whatsapp",
             Net::Instagram => "instagram",
@@ -123,6 +124,8 @@ impl Mode {
 
 /// What the bridge is doing, for a person to read.
 pub enum Note {
+    /// What was read, by number, and whether WhatsApp was told.
+    Read(u64, bool),
     Text(String),
     Online(bool),
     /// A photo that was asked for, by event id, or why there is none.
@@ -148,6 +151,8 @@ pub enum Ask {
     File(String),
     /// A message the person confirmed.
     Send(Value),
+    /// What the person read, when they chose to tell WhatsApp.
+    Read(Value),
     /// A login the person copied.
     Login(Value),
     /// Six digits, typed once. Not saved.
@@ -187,6 +192,13 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
                 if net == Net::Messenger {
                     println!("{}\n", login::ENCRYPTED.join("\n"));
                 }
+                println!("Sign in to the window that opens. It closes by itself.");
+                let login = SignIn::open(net).ok().and_then(|window| window.poll(Duration::from_secs(14 * 60)).flatten());
+                if let Some(login) = login {
+                    let _ = ask.send(Ask::Login(login));
+                    return;
+                }
+                println!("No login came from a window. This way works too:\n");
                 login::steps(net).iter().for_each(|line| println!("{line}"));
                 loop {
                     let mut line = String::new();
@@ -376,6 +388,8 @@ pub(crate) fn converse(
                     }
                     Ask::Stop => return Ok(saved),
                     Ask::Send(message) => writeln!(input, "send {message}")?,
+                    Ask::Read(read) if net == Net::WhatsApp => writeln!(input, "read {read}")?,
+                    Ask::Read(_) => {}
                 }
                 continue;
             }
@@ -443,6 +457,7 @@ pub(crate) fn converse(
                 };
                 say(Note::File(message["id"].as_str().unwrap_or("").to_string(), file));
             }
+            "read" => say(Note::Read(message["n"].as_u64().unwrap_or(0), message["done"] == true)),
             "sent" => say(Note::Sent(
                 message["n"].as_u64().unwrap_or(0),
                 message["error"].as_str().map(private::printable),

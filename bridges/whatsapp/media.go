@@ -145,7 +145,7 @@ func attachment(evt *events.Message) *waE2E.Message {
 	case msg.GetDocumentMessage() != nil:
 		m := msg.GetDocumentMessage()
 		return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256, FileLength: m.FileLength}}
-	case msg.GetStickerMessage() != nil:
+	case msg.GetStickerMessage() != nil && !moving(msg.GetStickerMessage()):
 		m := msg.GetStickerMessage()
 		return &waE2E.Message{StickerMessage: &waE2E.StickerMessage{DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256, FileLength: m.FileLength}}
 	}

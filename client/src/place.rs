@@ -76,6 +76,28 @@ impl Place {
         Self { x: self.x.clamp(screen.x, screen.x + screen.w - w), y: self.y.clamp(screen.y, screen.y + screen.h - h), w, h }
     }
 
+    /// This icon, or the same one around the pointer that clicked it. macOS makes up a place for
+    /// an icon it tucked away because the menu bar is full.
+    pub fn pointed(self, (x, y): (i32, i32)) -> Self {
+        let near = |at: i32, from: i32, long: i32| (from - 2..=from + long + 2).contains(&at);
+        if near(x, self.x, self.w) && near(y, self.y, self.h) {
+            return self;
+        }
+        Self { x: x - self.w / 2, y: y - self.h / 2, ..self }
+    }
+
+    /// This panel right under `icon`, with their middles in line, on the icon's own screen.
+    /// The menu bar is not part of `screens`, so the nearest screen is the one.
+    pub fn under(self, icon: Self, screens: &[Self]) -> Self {
+        // From the icon's edge that faces the panel, because another screen can begin right above the menu bar.
+        let (x, y) = (icon.x + icon.w / 2, if cfg!(target_os = "windows") { icon.y } else { icon.y + icon.h });
+        let off = |at: i32, from: i32, long: i32| i64::from((from - at).max(at - (from + long - 1)).max(0));
+        let far = |screen: &&Self| off(x, screen.x, screen.w).pow(2) + off(y, screen.y, screen.h).pow(2);
+        let top = if cfg!(target_os = "windows") { icon.y - self.h } else { icon.y + icon.h };
+        let to = Self { x: icon.x + (icon.w - self.w) / 2, y: top, ..self };
+        screens.iter().min_by_key(far).map_or(to, |screen| to.sized((self.w, self.h), *screen))
+    }
+
     /// One of nine spots on `screen`, laid out like a number pad: 7 is the top left, 3 the bottom right.
     pub fn at_spot(self, spot: u32, screen: Self) -> Self {
         let (across, down) = ((spot.clamp(1, 9) as i32 - 1) % 3, 2 - (spot.clamp(1, 9) as i32 - 1) / 3);
@@ -129,5 +151,32 @@ mod tests {
         };
         assert_eq!((at(7), at(9), at(5)), ((0, 30), (960, 30), (480, 255)));
         assert_eq!((at(1), at(3)), ((0, 480), (960, 480)));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_panel_follows_its_icon_on_every_screen() {
+        let panel = Place { x: 0, y: 0, w: 320, h: 320 };
+        let above = Place { x: 0, y: -870, w: 1280, h: 870 };
+        let right = Place { x: 1280, y: 130, w: 1920, h: 1000 };
+        let screens = [MAIN, SIDE, above, right];
+        let under = |x, y| {
+            let place = panel.under(Place { x, y, w: 40, h: 30 }, &screens);
+            (place.x, place.y)
+        };
+        assert_eq!((under(900, 0), under(700, 0)), ((760, 30), (560, 30)), "it moves as far as the icon");
+        assert_eq!((under(1200, 0), under(20, 0)), ((960, 30), (0, 30)), "near an edge, all of it stays on the screen");
+        assert_eq!(under(-600, -30), (-740, 0), "left of the main screen");
+        assert_eq!(under(900, -900), (760, -870), "above it");
+        assert_eq!(under(2800, 100), (2660, 130), "right of it");
+    }
+
+    #[test]
+    fn an_icon_is_where_it_was_clicked() {
+        let icon = Place { x: 518, y: 0, w: 38, h: 33 };
+        assert_eq!(icon.pointed((520, 3)), icon);
+        assert_eq!(icon.pointed((556, 32)), icon);
+        assert_eq!(icon.pointed((1000, 16)), Place { x: 981, ..icon }, "tucked away, so macOS gave a made-up place");
+        assert_eq!(icon.pointed((530, 60)).y, 44, "or in a row below the menu bar");
     }
 }

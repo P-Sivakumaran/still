@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key as WinitKey, NamedKey};
@@ -113,13 +113,13 @@ impl Host {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 let state = mods.state();
-                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key() };
+                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
                 return Ok(false);
             }
             WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
                 let cell = |at: f64, size: u32| (at.max(0.0) / f64::from(size * self.scale)) as u16;
                 self.cursor = (cell(x, CELL_W), cell(y, CELL_H));
-                if self.app.hover(Some(self.cursor)) {
+                if self.app.hover(Some(self.cursor)) | self.app.drag(self.cursor.0, self.cursor.1) {
                     self.redraw();
                 }
                 return Ok(false);
@@ -148,8 +148,12 @@ impl Host {
                     }
                 }
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                self.app.release();
+                return Ok(false);
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                self.app.click(self.cursor.0, self.cursor.1)?;
+                self.app.click_with(self.cursor.0, self.cursor.1, self.mods.shift)?;
                 if let Some(window) = &self.window {
                     window.set_content_protected(self.app.covered());
                 }
@@ -334,7 +338,16 @@ struct MenuHost {
     badge: i64,
     failed: Option<anyhow::Error>,
     tray: Option<TrayIcon>,
-    anchor: Option<tray_icon::Rect>,
+    /// The icon the panel was last put under.
+    anchor: Option<Place>,
+    /// When this window lost the focus, until it has it again.
+    lost: Option<Instant>,
+    /// Whether still was in front when the icon was pressed.
+    pressed: Option<bool>,
+    /// The icon as it was clicked, when that is not where macOS says it is.
+    clicked: Option<Place>,
+    /// Where the icon was a moment ago.
+    icon: Option<Place>,
     defer_outside: bool,
     /// The panel was moved, so it stays where it is and open until it is put away.
     loose: bool,
@@ -394,6 +407,10 @@ pub fn run_menu(app: App) -> Result<()> {
         failed: None,
         tray: None,
         anchor: None,
+        icon: None,
+        clicked: None,
+        lost: None,
+        pressed: None,
         defer_outside: true,
     };
     event_loop.run_app(&mut host)?;
@@ -517,6 +534,10 @@ impl MenuHost {
             self.apply(event_loop)?;
         }
         if let Some(window) = &self.window {
+            // One in the Dock cannot take the focus.
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+            }
             window.focus_window();
             window.request_redraw();
         }
@@ -723,14 +744,35 @@ impl MenuHost {
     }
 
     /// Puts a panel of this size under the icon.
-    fn dock(&self, event_loop: &ActiveEventLoop, size: LogicalSize<i32>) {
+    fn dock(&mut self, event_loop: &ActiveEventLoop, size: LogicalSize<i32>) {
         if let Some(window) = &self.window
-            && let Some(rect) = self.anchor.or_else(|| self.tray.as_ref()?.rect())
+            && let Some(icon) = self.tray.as_ref().and_then(|tray| shelf_host::icon_place(tray, event_loop))
         {
-            let (_, monitor_w, _) = shelf_host::display_metrics(event_loop);
-            let PhysicalSize { width, height } = size.to_physical::<u32>(window.scale_factor());
-            let (x, y) = shelf_host::place_under_icon(rect, width, height, monitor_w);
-            window.set_outer_position(PhysicalPosition::new(x, y));
+            let to = Place { x: 0, y: 0, w: size.width, h: size.height }.under(self.clicked.unwrap_or(icon), &shelf_host::screens(event_loop));
+            window.set_outer_position(LogicalPosition::new(to.x, to.y));
+            self.anchor = Some(icon);
+            // This move is not a person's.
+            self.dragged = false;
+        }
+    }
+
+    /// Keeps an open panel under its icon when other icons, or the unread count, push it along.
+    fn follow(&mut self, event_loop: &ActiveEventLoop) {
+        if self.presence != Presence::Panel || self.loose || self.clicked.is_some() {
+            return;
+        }
+        let icon = self.tray.as_ref().and_then(|tray| shelf_host::icon_place(tray, event_loop));
+        // macOS tells its new width before its new place, so it has to be still first.
+        if std::mem::replace(&mut self.icon, icon) != icon {
+            return;
+        }
+        // Only sideways. A menu bar that hides itself also takes the icon up.
+        let side = |icon: Option<Place>| icon.map(|icon| (icon.x, icon.w));
+        if icon.is_some()
+            && side(icon) != side(self.anchor)
+            && let Some(here) = self.here()
+        {
+            self.dock(event_loop, LogicalSize::new(here.w, here.h));
         }
     }
 
@@ -775,6 +817,11 @@ impl MenuHost {
 
     fn apply(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         (self.dragged, self.gripped, self.moved) = (false, None, None);
+        // A moved panel comes back under its icon, unless it was asked to stay where it was left.
+        if self.loose && !self.app.stays_put()? {
+            self.loose = false;
+            self.app.keep_setting("panel-loose", "no")?;
+        }
         // With the panel away, a new message is not read.
         if self.presence == Presence::Tucked {
             self.app.tuck();
@@ -804,7 +851,7 @@ impl MenuHost {
         let size = LogicalSize::new(u32::from(PANEL_COLS) * CELL_W, u32::from(PANEL_ROWS) * CELL_H);
         self.spawn(event_loop, size, false)?;
         self.set_scale();
-        if let Some(window) = &self.window {
+        if let Some(window) = self.window.clone() {
             window.set_ime_allowed(true);
             let mut size = window.inner_size().to_logical::<i32>(window.scale_factor());
             if self.saved()?.is_none() {
@@ -874,6 +921,7 @@ impl MenuHost {
         self.surface = Some(surface);
         self.window = Some(window);
         self.spawned = Instant::now();
+        self.lost = None;
         self.set_level()
     }
 
@@ -884,13 +932,36 @@ impl MenuHost {
         self.apply(event_loop)
     }
 
-    fn on_click(&mut self, event_loop: &ActiveEventLoop, rect: tray_icon::Rect) -> Result<()> {
-        self.anchor = Some(rect);
+    /// Learns from any press on the icon where it really is.
+    fn locate(&mut self, event_loop: &ActiveEventLoop, event: &TrayIconEvent) {
+        // Not the release, which can be anywhere.
+        let TrayIconEvent::Click { position, rect, button_state: MouseButtonState::Down, .. } = event else { return };
+        let Some(icon) = self.tray.as_ref().and_then(|tray| shelf_host::icon_place(tray, event_loop)) else { return };
+        // The event is in pixels of the icon's own screen.
+        // A Mac's scale is a whole number. The rounded width alone would be a little off.
+        let scale = if cfg!(target_os = "macos") { (f64::from(rect.size.width) / f64::from(icon.w.max(1))).round() } else { shelf_host::display_metrics(event_loop).0 };
+        if scale > 0.0 {
+            let points = |pixels: f64| (pixels / scale).round() as i32;
+            let real = icon.pointed((points(position.x), points(position.y)));
+            self.clicked = (real != icon).then_some(real);
+        }
+    }
+
+    fn in_front(&self) -> bool {
+        let away = self.window.as_ref().is_some_and(|window| window.is_minimized() == Some(true));
+        // A moved panel that stays on top is in sight without the focus.
+        let sight = self.presence == Presence::Panel && self.on_top().unwrap_or(true);
+        !away && (sight || shelf::in_front(self.presence, self.lost.map(|lost| lost.elapsed().as_millis() as u64)))
+    }
+
+    fn on_click(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let since = self.opened_at.map(|opened| opened.elapsed().as_millis() as u64).unwrap_or(0);
         let previous = self.presence;
-        let next = shelf::advance(previous, ShelfEvent::Click, since);
+        let in_front = self.pressed.take().unwrap_or_else(|| self.in_front());
+        let next = shelf::tap(previous, in_front, since);
         if next == previous {
-            return Ok(());
+            // What is behind others, or in the Dock, comes back.
+            return if next == Presence::Tucked { Ok(()) } else { self.show(event_loop) };
         }
         if next == Presence::Panel {
             self.opened_at = Some(Instant::now());
@@ -987,9 +1058,13 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                 tray.set_title(Some(if self.badge > 0 { self.badge.to_string() } else { String::new() }));
             }
         }
+        self.follow(event_loop);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        if let UserEvent::Tray(event) = &event {
+            self.locate(event_loop, event);
+        }
         let result = match event {
             UserEvent::Menu(event) => {
                 let done = self.choose(event_loop, event.id.0.as_str());
@@ -998,17 +1073,19 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             }
             // The pointer is on the icon, so the menu may open next.
             UserEvent::Tray(TrayIconEvent::Enter { .. }) => self.refresh_menu(),
+            UserEvent::Tray(TrayIconEvent::Click { button: TrayButton::Left, button_state: MouseButtonState::Down, .. }) => {
+                self.pressed = Some(self.in_front());
+                Ok(())
+            }
             UserEvent::Tray(TrayIconEvent::Click {
                 button: TrayButton::Left,
                 button_state: MouseButtonState::Up,
-                rect,
                 ..
             })
             | UserEvent::Tray(TrayIconEvent::DoubleClick {
                 button: TrayButton::Left,
-                rect,
                 ..
-            }) => self.on_click(event_loop, rect),
+            }) => self.on_click(event_loop),
             UserEvent::Tray(_) => Ok(()),
         };
         if let Err(err) = result {
@@ -1022,6 +1099,9 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             return;
         }
         let paint_again = !matches!(event, WindowEvent::RedrawRequested);
+        if let WindowEvent::Focused(focused) = event {
+            self.lost = (!focused).then(Instant::now);
+        }
         let result = match event {
             WindowEvent::CloseRequested => self.dismiss(event_loop).map(|()| false),
             WindowEvent::RedrawRequested => {
@@ -1070,13 +1150,13 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 let state = mods.state();
-                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key() };
+                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
                 Ok(false)
             }
             WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
                 let cell = |at: f64, size: u32| (at.max(0.0) / f64::from(size * self.scale)) as u16;
                 self.cursor = (cell(x, CELL_W), cell(y, CELL_H));
-                if !self.app.hover(Some(self.cursor)) {
+                if !(self.app.hover(Some(self.cursor)) | self.app.drag(self.cursor.0, self.cursor.1)) {
                     return;
                 }
                 Ok(false)
@@ -1111,9 +1191,12 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                     Err(err) => Err(err),
                 }
             }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => return self.app.release(),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                // An earlier press that moved nothing is not a drag.
+                self.dragged = false;
                 let clicked = match self.grab(event_loop) {
-                    Ok(false) => self.app.click(self.cursor.0, self.cursor.1),
+                    Ok(false) => self.app.click_with(self.cursor.0, self.cursor.1, self.mods.shift),
                     grabbed => grabbed.map(drop),
                 };
                 let clicked = clicked.and_then(|()| if self.app.wants_resize() { self.expand(event_loop) } else { self.grant(event_loop) });

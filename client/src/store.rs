@@ -522,6 +522,17 @@ impl Store {
         let keeps: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM settings WHERE name = 'seen-marks' AND value = 'no')", [], |row| row.get(0))?;
         for receipt in batch["receipts"].as_array().into_iter().flatten() {
             let text = |key: &str| receipt[key].as_str().with_context(|| format!("receipt without {key}"));
+            if receipt["mine"] == true {
+                // You read this on your phone. It only ever moves forward.
+                let ids = receipt["ids"].to_string();
+                tx.execute(
+                    "INSERT INTO seen SELECT room_id, MAX(position) FROM events WHERE room_id = ?1
+                     AND iif(json_type(?2) = 'array', event_id IN (SELECT value FROM json_each(?2)), position <= ?3) GROUP BY room_id
+                     ON CONFLICT(room_id) DO UPDATE SET position = excluded.position WHERE excluded.position > position",
+                    (text("room")?, ids, receipt["upto"].as_i64().unwrap_or(0)),
+                )?;
+                continue;
+            }
             let (room_id, person) = (text("room")?, text("person")?);
             if receipt["direct"] == true {
                 tx.execute("INSERT OR REPLACE INTO others VALUES (?1, 1)", [room_id])?;

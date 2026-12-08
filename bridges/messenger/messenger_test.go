@@ -16,7 +16,10 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/armadilloutil"
 	"go.mau.fi/whatsmeow/proto/waAdv"
+	"go.mau.fi/whatsmeow/proto/waArmadilloApplication"
+	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
@@ -456,5 +459,58 @@ func TestReceiptsComeOnlyFromOtherPeople(t *testing.T) {
 	b.handleSecret(evt)
 	if len(pipe.Heard()) != 0 {
 		t.Fatal("your own phone read something")
+	}
+}
+
+func TestSharedThingsAreShown(t *testing.T) {
+	post := func(x *table.LSInsertXmaAttachment, cta *table.LSInsertAttachmentCta) []part {
+		return plainParts(&table.WrappedMessage{LSInsertMessage: &table.LSInsertMessage{Text: "look"}, XMAAttachments: []*table.WrappedXMA{{LSInsertXmaAttachment: x, CTA: cta}}})
+	}
+	const picture = "https://x.fbcdn.net/p"
+	for name, c := range map[string]struct {
+		parts     []part
+		kind, url string
+	}{
+		"post":      {post(&table.LSInsertXmaAttachment{TitleText: "cats", PreviewUrl: picture}, nil), "m.image", picture},
+		"video":     {post(&table.LSInsertXmaAttachment{TitleText: "cats", PreviewUrl: picture, PlayableUrl: picture + "v", PlayableUrlMimeType: "video/mp4"}, nil), "m.video", picture + "v"},
+		"elsewhere": {post(&table.LSInsertXmaAttachment{TitleText: "cats", PreviewUrl: "https://a.example/p"}, nil), "m.text", ""},
+		"website":   {post(&table.LSInsertXmaAttachment{TitleText: "cats", PreviewUrl: picture}, &table.LSInsertAttachmentCta{Type_: "xma_web_url", ActionUrl: "https://l.facebook.com/l.php?u=https%3A%2F%2Fa.example"}), "m.text", ""},
+		"story":     {post(&table.LSInsertXmaAttachment{TitleText: "cats", PreviewUrl: picture, ActionUrl: "https://www.facebook.com/stories/1"}, nil), "m.text", ""},
+		"place":     {post(&table.LSInsertXmaAttachment{TitleText: "cats"}, &table.LSInsertAttachmentCta{Type_: "xma_live_location_sharing", NativeUrl: "51.5,-0.07"}), "m.location", ""},
+	} {
+		if len(c.parts) != 1 || c.parts[0].content["msgtype"] != c.kind || c.parts[0].file.url != c.url || !strings.HasPrefix(c.parts[0].content["body"].(string), "look\ncats") {
+			t.Errorf("%s is %+v", name, c.parts)
+		}
+	}
+	file := plainParts(&table.WrappedMessage{LSInsertMessage: &table.LSInsertMessage{}, BlobAttachments: []*table.LSInsertBlobAttachment{
+		{AttachmentType: table.AttachmentTypeFile, Filename: "a.jpg", AttachmentMimeType: "image/jpeg", PlayableUrl: "u"},
+	}})
+	if len(file) != 1 || file[0].content["msgtype"] != "m.image" || file[0].content["filename"] != "a.jpg" {
+		t.Errorf("a photo sent as a file is %+v", file)
+	}
+
+	sealed := func(x *waArmadilloXMA.ExtendedContentMessage) part {
+		raw, err := armadilloutil.Marshal(&waMediaTransport.ImageTransport{Integral: &waMediaTransport.ImageTransport_Integral{Transport: &waMediaTransport.WAMediaTransport{
+			Integral: &waMediaTransport.WAMediaTransport_Integral{MediaKey: []byte("key"), FileEncSHA256: []byte("sum"), DirectPath: proto.String("/path")},
+		}}}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.TitleText, x.Previews = proto.String("cats"), []*waCommon.SubProtocol{raw}
+		return (&bridge{}).armadillo(&waArmadilloApplication.Armadillo_Content{Content: &waArmadilloApplication.Armadillo_Content_ExtendedContentMessage{ExtendedContentMessage: x}})[0]
+	}
+	if p := sealed(&waArmadilloXMA.ExtendedContentMessage{TargetType: waArmadilloXMA.ExtendedContentMessage_FB_FEED_SHARE.Enum()}); p.content["msgtype"] != "m.image" || len(p.file.media) == 0 || p.content["body"] != "cats" {
+		t.Errorf("an encrypted post is %+v", p)
+	}
+	for _, kind := range []waArmadilloXMA.ExtendedContentMessage_ExtendedContentType{
+		waArmadilloXMA.ExtendedContentMessage_FB_STORY_SHARE, waArmadilloXMA.ExtendedContentMessage_FB_QUICKSNAP_REPLY,
+		waArmadilloXMA.ExtendedContentMessage_MSG_NOTE_REPLY, waArmadilloXMA.ExtendedContentMessage_MSG_NOTE_MENTION, waArmadilloXMA.ExtendedContentMessage_MSG_STATUS_REPLY,
+	} {
+		if p := sealed(&waArmadilloXMA.ExtendedContentMessage{TargetType: kind.Enum()}); p.content["msgtype"] != "m.text" || len(p.file.media) > 0 {
+			t.Errorf("a picture that goes away was kept: %+v", p)
+		}
+	}
+	if p := sealed(&waArmadilloXMA.ExtendedContentMessage{Ctas: []*waArmadilloXMA.ExtendedContentMessage_CTA{{NativeURL: proto.String("messenger://location_share?lat=51.5&long=-0.07")}}}); p.content["geo_uri"] != "geo:51.500000,-0.070000" {
+		t.Errorf("an encrypted place is %+v", p)
 	}
 }

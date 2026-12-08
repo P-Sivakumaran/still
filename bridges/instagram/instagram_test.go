@@ -58,7 +58,10 @@ func TestMessagesBecomeEventsWithoutLinks(t *testing.T) {
 		head + `{"__typename":"SlideMessageRavenImageContent","view_mode":0,"attachment":{"attachment_cdn_url":"https://SECRET.example/3"}}}`: {`view_limited`},
 		head + `{"__typename":"SlideMessageAudiosContent","audio_attachments":[{"playable_duration_ms":3000,"attachment_cdn_url":"https://SECRET.example/4"}]}}`: {
 			`msc3245.voice`, `"duration":3000`},
-		head + `{"__typename":"SlideMessageXMAContent","xma":{"title_text":"a reel","target_url":"https://instagram.com/reel/1"}}}`: {`a reel\nhttps://instagram.com/reel/1`},
+		head + `{"__typename":"SlideMessageXMAContent","xma":{"title_text":"a reel","target_url":"https://instagram.com/reel/1"}}}`:                                                                {`a reel\nhttps://instagram.com/reel/1`},
+		head + `{"__typename":"SlideMessageXMAContent","xma":{"title_text":"a post","target_url":"https://www.instagram.com/p/Ab/","preview_image":{"url":"https://SECRET.example/6"}}}}`:          {`"m.text"`, `a post`},
+		head + `{"__typename":"SlideMessageXMAContent","xma":{"title_text":"a story","target_url":"https://www.instagram.com/stories/ann/1","preview_image":{"url":"https://SECRET.example/7"}}}}`: {`"m.text"`},
+		head + `{"__typename":"SlideMessageXMAContent","xma":{"title_text":"Cafe","target_url":"https://maps.google.com/?q=51.5,-0.07"}}}`:                                                         {`"m.location"`, `geo:51.500000,-0.070000`},
 		head + `{"__typename":"Surprise"}}`: {`cannot show`},
 	} {
 		_, got := b.read(t, raw)
@@ -175,5 +178,39 @@ func TestReceiptsComeOnlyFromOtherPeople(t *testing.T) {
 	got := pipe.Heard()
 	if len(got) != 1 || !got[0].Seen || got[0].Upto != 7000 || got[0].Room != "!ig/77" || got[0].Person != "@ig/5" {
 		t.Fatal(got)
+	}
+}
+
+func TestAReelIsKeptAsItsNumber(t *testing.T) {
+	b := fake(t)
+	share := func(link, image string) part {
+		m := &slidetypes.Message{}
+		m.Content.Content = &slidetypes.MessageContentXMA{XMA: &slidetypes.XMAContent{TitleText: "cats", TargetID: "123", TargetURL: link, PreviewImage: &slidetypes.XMAPreviewImage{URL: image}}}
+		return contentOf(m)[0]
+	}
+	const picture = "https://x.fbcdn.net/p"
+	if p := share("https://www.instagram.com/reel/Ab-1/?x=1", picture); p.url != "reel:123/Ab-1" || p.preview != picture || p.content["still.click"] != true || p.content["msgtype"] != "m.video" {
+		t.Fatalf("a reel is %+v", p)
+	}
+	if p := share("https://www.instagram.com/p/Ab/", picture); p.url != picture || p.content["msgtype"] != "m.image" {
+		t.Fatalf("a post is %+v", p)
+	}
+	if p := share("https://www.instagram.com/stories/ann/1", picture); p.url != "" || p.preview != "" || p.content["msgtype"] != "m.text" {
+		t.Fatalf("a story is %+v", p)
+	}
+	for want, all := range map[string][]version{
+		"fits": {{"big", 1080}, {"fits", 720}, {"small", 480}}, "most": {{"less", 320}, {"most", 640}}, "only": {{"", 720}, {"only", 0}}, "": nil,
+	} {
+		if got := fitting(all); got != want {
+			t.Fatal(got, want)
+		}
+	}
+	if _, err := b.reel("123/Ab-1"); err == nil {
+		t.Fatal("a reel was asked for before the connection was up")
+	}
+	for _, bad := range [][2]string{{"https://evil.example/reel/a/", "1"}, {"https://www.instagram.com/reel/a/", "1/../x"}, {"https://www.instagram.com/p/a/", "1"}, {"https://www.instagram.com/reel/../x", "1"}} {
+		if reelOf(bad[0], bad[1]) != "" {
+			t.Fatal(bad)
+		}
 	}
 }

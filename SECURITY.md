@@ -12,8 +12,10 @@ Use [private vulnerability reporting](https://github.com/P-Sivakumaran/still/sec
 
 - **Messages, when you press Enter.** Reactions go when you choose one. Unsending asks first. A failed message is never retried by itself, because it may have arrived.
 - **Delivery receipts.** WhatsApp tells people when a message reaches you (two grey ticks), but only after still has saved it.
-- **Media requests.** Photos, GIFs, and stickers under 8 MB load when they're on screen, so the network can see when you view them. Videos, voice notes, and files load when you open them.
-- **No read receipts, typing, or presence.** The code for sending them isn't in the bridges, and a build check enforces that. Instagram and Facebook may still show you as active while still is connected.
+- **Media requests.** Photos, GIFs, and stickers under 8 MB load when they're on screen, so the network can see when you view them. Videos, voice notes, and files load when you open them. In settings, "media in chats" can make everything wait for a click, or let videos on screen load too, up to 32 MB each.
+- **Maps, only when you open one.** The small map in a chat came with the message. Opening it, moving it, or zooming asks Apple for that area, so Apple can see which place you looked at. `o` hands the place to the Maps app.
+- **WhatsApp read receipts, only if you turn them on.** "Tell WhatsApp I read" in settings is off at first. With it on, opening a WhatsApp chat tells WhatsApp you read it, which clears it on your phone. People see blue ticks unless read receipts are off in WhatsApp's privacy settings. If still can't learn that setting, it sends nothing.
+- **No typing or presence, and no read receipts on Instagram or Messenger.** The code for sending them isn't in the bridges, and a build check enforces that. Instagram and Facebook may still show you as active while still is connected.
 
 Photos you send as JPEG or PNG are re-encoded without location, time, or camera details. Other files go as they are.
 
@@ -21,7 +23,7 @@ Photos you send as JPEG or PNG are re-encoded without location, time, or camera 
 
 - **Messages** are in an SQLCipher database. Each network's login is in its own encrypted file. The keys are random and live in the macOS Keychain.
 - **Who has seen your messages** is kept as one line per person per chat. You can turn it off in settings, which also erases it.
-- **Pins, mutes, archives, and unread marks** are local. The network isn't told.
+- **Pins, mutes, archives, and unread marks** are local. The network isn't told. Reading a WhatsApp chat on your phone also marks it read here.
 - **Drafts and unsent messages** are only in memory, and go when still quits.
 - **Viewed media** is only in memory. Sound is the exception: it plays from a private temporary file that is removed afterwards.
 - **Saved files** go to Downloads, outside still's encryption.
@@ -34,7 +36,9 @@ View-once photos and videos are never shown or stored.
 
 Each network has its own process in a macOS sandbox. It can use its own folder, look up names, and connect out on port 443. It can't read your home folder, start programs, or listen for connections. The app talks to it over a private pipe. Nothing listens on a port.
 
-Videos are decoded by ffmpeg in a sandbox with no network and no access to your files. Sound plays through ffplay, which isn't sandboxed.
+Videos and most GIFs are decoded by ffmpeg in a sandbox with no network and no access to your files. A GIF on screen is decoded without a click. So is a video, if you let videos load by themselves. Sound plays through ffplay, which isn't sandboxed.
+
+PDFs are drawn by macOS in the same kind of sandbox, one page at a time, after you open one. Maps and the sign-in window each run in a process of their own, which isn't sandboxed and doesn't hold your messages.
 
 Names, messages, and errors lose terminal control characters before they're shown. Message logging is off.
 
@@ -46,12 +50,15 @@ There are no notification banners, because macOS stores their text outside still
 
 ## Instagram and Messenger
 
-- **The login is a copy of your browser session.** Anyone who gets those cookies is logged in as you, on all of Instagram or Facebook. still clears the clipboard after reading them, but a clipboard history app may keep a copy.
+- **You sign in on the network's own page, in a window still opens.** The window's title shows which site it is on. still doesn't read what you type. Once you're signed in, it takes the few login cookies the bridge needs, and the window's other data is dropped when it closes. The page sees a Safari browser, and the bridge later looks like Chrome, so Meta may ask you to confirm the login.
+- **The login is a browser session.** Anyone who gets those cookies is logged in as you, on all of Instagram or Facebook.
+- **You can copy the login from your browser instead.** still clears the clipboard after reading it, but a clipboard history app may keep a copy.
 - **still looks like a Chrome browser to Meta.** If Meta refuses the connection, still stops instead of retrying.
 - **Meta can read chats that aren't end-to-end encrypted.** That includes ordinary Instagram messages and many Messenger groups.
 - **Linking Messenger adds a device to your account.** Your contacts may be told. Encrypted chats are never sent as plain text.
 - **Your Messenger PIN opens old encrypted chats.** still sends it once and doesn't save it. Meta allows a limited number of wrong tries.
-- **Previews may download when a message arrives,** only from Meta's own servers.
+- **Previews may download when a message arrives,** only from Meta's own servers. That includes the picture of a shared post. No picture of a shared story is kept, because stories go away.
+- **Playing a shared Instagram reel asks Instagram for it as you,** like opening it on the website. It only happens when you click, whatever "media in chats" says.
 - **Message requests stay on your phone** until you accept them there.
 - **Instagram messages unsent while still is closed** stay in still, because Instagram doesn't list them later.
 

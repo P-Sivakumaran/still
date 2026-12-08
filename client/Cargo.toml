@@ -40,12 +40,17 @@ winit = "0.30"
 # SQLCipher on Apple's CommonCrypto. Elsewhere it would need OpenSSL.
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSImage", "NSResponder", "NSScreen"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSButton", "NSEvent", "NSGraphics", "NSImageRep", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSControl", "NSDockTile", "NSImage", "NSResponder", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSRunLoop", "NSString", "NSURL", "NSURLRequest"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFString", "CFAttributedString", "CFDictionary", "CFCGTypes"] }
 # Color emoji for the pixel window.
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGAffineTransform", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPDFDocument", "CGPDFPage"] }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTFontDescriptor", "CTLine", "CTStringAttributes"] }
+# The helper's map pictures and sign-in window.
+block2 = "0.6"
+objc2-core-location = { version = "0.3.2", default-features = false, features = ["std", "CLLocation"] }
+objc2-map-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-location", "MKGeometry", "MKMapSnapshot", "MKMapSnapshotOptions", "MKMapSnapshotter"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKHTTPCookieStore", "WKNavigation", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 
 [dev-dependencies]
 rcgen = "0.14.11"

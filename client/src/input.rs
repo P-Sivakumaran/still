@@ -20,6 +20,7 @@ pub enum Key {
     Left,
     Right,
     Backspace,
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub struct Mods {
     pub ctrl: bool,
     pub alt: bool,
     pub logo: bool,
+    pub shift: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

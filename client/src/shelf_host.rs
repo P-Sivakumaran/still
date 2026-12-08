@@ -456,7 +456,7 @@ impl ApplicationHandler<UserEvent> for Host {
                 if event.state != ElementState::Pressed || event.repeat {
                     Ok(())
                 } else if let Some(named) = named_winit(&event.logical_key) {
-                    if let Some(action) = input::on_key(named, input::Mods { ctrl: self.ctrl, alt: self.alt, logo: self.logo }) {
+                    if let Some(action) = input::on_key(named, input::Mods { ctrl: self.ctrl, alt: self.alt, logo: self.logo, shift: false }) {
                         self.act(event_loop, action)
                     } else {
                         Ok(())
@@ -531,6 +531,28 @@ pub(crate) fn screens(event_loop: &ActiveEventLoop) -> Vec<Place> {
     event_loop.available_monitors().map(place).collect()
 }
 
+/// Where the icon is in the menu bar now, in points.
+#[cfg(target_os = "macos")]
+pub(crate) fn icon_place(tray: &tray_icon::TrayIcon, _: &ActiveEventLoop) -> Option<Place> {
+    let marker = objc2::MainThreadMarker::new()?;
+    let frame = tray.ns_status_item()?.button(marker)?.window()?.frame();
+    let top = objc2_app_kit::NSScreen::screens(marker).iter().next()?.frame().size.height;
+    Some(Place {
+        x: frame.origin.x.round() as i32,
+        y: (top - frame.origin.y - frame.size.height).round() as i32,
+        w: frame.size.width.round() as i32,
+        h: frame.size.height.round() as i32,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn icon_place(tray: &tray_icon::TrayIcon, event_loop: &ActiveEventLoop) -> Option<Place> {
+    let (scale, ..) = display_metrics(event_loop);
+    let rect = tray.rect()?;
+    let points = |pixels: f64| (pixels / scale).round() as i32;
+    Some(Place { x: points(rect.position.x), y: points(rect.position.y), w: points(rect.size.width.into()), h: points(rect.size.height.into()) })
+}
+
 pub(crate) fn place_under_icon(rect: tray_icon::Rect, width: u32, height: u32, monitor_w: u32) -> (i32, i32) {
     let icon_right = rect.position.x.round() as i32 + rect.size.width as i32;
     let limit = (monitor_w as i32 - width as i32).max(0);
@@ -557,6 +579,7 @@ pub(crate) fn named_winit(key: &Key) -> Option<input::Key> {
         Key::Named(NamedKey::ArrowLeft) => input::Key::Left,
         Key::Named(NamedKey::ArrowRight) => input::Key::Right,
         Key::Named(NamedKey::Backspace) => input::Key::Backspace,
+        Key::Named(NamedKey::Delete) => input::Key::Delete,
         Key::Named(NamedKey::Space) => input::Key::Space,
         Key::Character(text) => input::Key::Char(text.chars().next()?),
         _ => return None,

@@ -3,7 +3,7 @@ package pipe
 import "sync"
 
 // Receipt says how far one other person got in a chat: a message reached them,
-// or they saw it. It is only ever heard. No bridge can send one for reading.
+// or they saw it. With Mine, it says how far you got on another device.
 type Receipt struct {
 	Room   string `json:"room"`
 	Person string `json:"person"`
@@ -15,6 +15,7 @@ type Receipt struct {
 	Upto int64    `json:"upto,omitempty"`
 	// Direct is a chat with one other person.
 	Direct bool `json:"direct"`
+	Mine   bool `json:"mine,omitempty"`
 }
 
 // A long time away brings many at once. Losing one only leaves an older mark.
