@@ -1,11 +1,14 @@
 //! Every choice in one list, and the pages that link an account.
 
+use crate::place::{Place, SIZES};
 use super::*;
 
 /// What the window's owner has to do, because the app does not hold the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     Size(i32),
+    /// The next panel size, or the one before.
+    Panel(i32),
     Top,
     Home,
     Update,
@@ -18,6 +21,7 @@ pub(super) enum Row {
     List,
     Photos,
     Size,
+    PanelSize,
     HideWindow,
     HidePanel,
     Seen,
@@ -66,6 +70,9 @@ impl App {
         let mut rows = vec![Row::Head("look"), Row::Theme, Row::List, Row::Fold, Row::Photos];
         if self.shelf {
             rows.push(Row::Size);
+            if self.panel {
+                rows.push(Row::PanelSize);
+            }
         }
         rows.extend([Row::Head("privacy"), Row::HideWindow]);
         if self.shelf {
@@ -105,9 +112,10 @@ impl App {
             Row::Photos if self.theme().shades.is_empty() => ("photos", "full color".to_string(), "this theme has no retro photos"),
             Row::Photos => ("photos", if self.retro { "retro" } else { "full color" }.to_string(), "retro uses the theme's few colors"),
             Row::Size => {
-                let zoom = self.setting("zoom")?.and_then(|zoom| zoom.parse().ok()).unwrap_or(0);
-                ("text size", if zoom == 0 { "normal".to_string() } else { format!("{zoom:+}") }, "left is smaller, right is bigger")
+                let zoom = self.zoom()?;
+                ("text size", if zoom == 0 { "normal".to_string() } else { format!("{zoom:+}") }, if self.panel { "the panel grows with it" } else { "left is smaller, right is bigger" })
             }
+            Row::PanelSize => ("panel size", self.panel_size()?, "or drag an edge of the panel"),
             Row::HideWindow => ("hide words in window", yes(self.hides[0]), "shown only under the pointer"),
             Row::HidePanel => ("hide words in panel", yes(self.hides[1]), "shown only under the pointer"),
             Row::Seen => ("keep who has seen", yes(self.shows_seen), "stays on this Mac. no erases it"),
@@ -133,6 +141,24 @@ impl App {
             Row::Home => ("put it back", String::new(), "the first place and size"),
             Row::Update => ("update still", String::new(), "builds it again, then reopens"),
         })
+    }
+
+    /// Text size steps from normal. The panel and the window each have their own.
+    pub fn zoom(&self) -> Result<i32> {
+        let own = self.setting(if self.panel { "panel-zoom" } else { "window-zoom" })?;
+        // Once there was one for both.
+        let kept = if own.is_some() { own } else { self.setting("zoom")? };
+        Ok(kept.and_then(|zoom| zoom.parse().ok()).unwrap_or(0).clamp(-7, 7))
+    }
+
+    /// The name of the panel's size, or "custom" after an edge was dragged.
+    pub fn panel_size(&self) -> Result<String> {
+        if let Some(name) = self.setting("panel-size")?.filter(|name| !name.is_empty()) {
+            return Ok(name);
+        }
+        let (first, w, h) = SIZES[0];
+        let place = self.setting("panel-place")?.as_deref().and_then(Place::parse);
+        Ok(if place.is_none_or(|place| (place.w, place.h) == (w, h)) { first } else { "custom" }.to_string())
     }
 
     pub(super) fn account(&self, net: Net) -> &'static str {
@@ -165,12 +191,13 @@ impl App {
         self.account(net) == "not linked" && self.chats.iter().any(|chat| net.owns(&chat.room_id))
     }
 
-    /// Asks what to do with the saved messages of a network that was just unlinked, if the settings are still open.
+    /// Points at the saved messages of a network that was just unlinked. It does not ask by itself,
+    /// because a `y` meant for another question would delete them.
     pub(super) fn offer_erase(&mut self, net: Net) {
         if self.can_erase(net)
-            && let Some(settings) = self.settings.as_mut().filter(|settings| settings.room.is_none())
+            && let Some(settings) = self.settings.as_mut().filter(|settings| settings.at == Row::Account(net) && !settings.sure)
         {
-            (settings.at, settings.sure) = (Row::Erase(net), true);
+            settings.at = Row::Erase(net);
         }
     }
 
@@ -314,6 +341,7 @@ impl App {
                 self.reload()?;
             }
             Row::Size => self.wish = Some(Wish::Size(if by < 0 { -1 } else { 1 })),
+            Row::PanelSize => self.wish = Some(Wish::Panel(if by < 0 { -1 } else { 1 })),
             Row::Top => self.wish = Some(Wish::Top),
             // An arrow only tries a setting on. What follows does more than that.
             _ if by != 0 && row != Row::Seen => {}

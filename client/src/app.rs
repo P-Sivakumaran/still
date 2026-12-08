@@ -1187,6 +1187,17 @@ impl App {
         let before = self.unread();
         let first = self.chats.is_empty();
         self.chats = self.store.summaries()?;
+        // A chat can get a new id, and its choices go with it.
+        for set in [&mut self.muted, &mut self.pinned, &mut self.archived] {
+            set.clear();
+        }
+        for (name, value) in self.store.settings()? {
+            for (kind, set) in crate::store::CHOICES.into_iter().zip([&mut self.muted, &mut self.pinned, &mut self.archived]) {
+                if let Some(room) = name.strip_prefix(kind).filter(|_| value == "yes") {
+                    set.insert(room.to_string());
+                }
+            }
+        }
         // Someone wrote, so the chat is back.
         let back: Vec<String> = self.chats.iter().filter(|chat| chat.unread > 0 && !self.muted.contains(&chat.room_id) && self.archived.contains(&chat.room_id)).map(|chat| chat.room_id.clone()).collect();
         for room in back {
@@ -3218,7 +3229,7 @@ impl App {
                 ("cmd 1 to 9", "move, like a number pad"),
                 ("cmd 0", "put it back"),
                 ("cmd t", "keep on top"),
-                ("cmd + -", "bigger or smaller"),
+                ("cmd + -", "text size"),
             ];
             lines.splice(end..end, place.map(|(key, what)| (key, what.to_string())));
         }
@@ -5131,12 +5142,68 @@ mod tests {
         drop(note);
         app.tick().unwrap();
         app.tick().unwrap();
+        assert!(app.settings.as_ref().unwrap().at == Setting::Erase(Net::WhatsApp));
+        press(&mut app, &[Key::Char('y'); 5]);
+        assert_eq!(app.chats.len(), 2, "a held y from the last question deletes nothing");
+        press(&mut app, &[Key::Enter]);
         let text = screen(&mut app, 40, 40);
         assert!(text.contains("y delete") && text.contains("esc keep"), "{text}");
         press(&mut app, &[Key::Esc]);
         assert_eq!(app.chats.len(), 2, "keeping is the default");
+        // Another question on screen stays the question.
+        (app.settings.as_mut().unwrap().at, app.settings.as_mut().unwrap().sure) = (Setting::Update, true);
+        app.offer_erase(Net::WhatsApp);
+        assert!(app.settings.as_ref().unwrap().at == Setting::Update);
+        (app.settings.as_mut().unwrap().at, app.settings.as_mut().unwrap().sure) = (Setting::Erase(Net::WhatsApp), false);
         press(&mut app, &[Key::Enter, Key::Char('y')]);
         assert!(app.chats.len() == 1 && app.chats[0].room_id == "!ig/77", "{}", app.status);
         assert_eq!(app.store.events_in("!wa/1@s.whatsapp.net").unwrap(), 0);
+    }
+
+    #[test]
+    fn sizes_belong_to_the_panel_and_the_window_apart() {
+        let (mut app, _asks, _note) = linked();
+        app.shelf = true;
+        app.panel = true;
+        app.keep_setting("zoom", "1").unwrap();
+        assert_eq!(app.zoom().unwrap(), 1, "the old one still counts");
+        app.keep_setting("panel-zoom", "2").unwrap();
+        assert_eq!(app.zoom().unwrap(), 2);
+        assert_eq!(app.panel_size().unwrap(), "small");
+        app.keep_setting("panel-place", "5 5 333 400").unwrap();
+        assert_eq!(app.panel_size().unwrap(), "custom");
+        app.keep_setting("panel-size", "tall").unwrap();
+        press(&mut app, &[Key::Char(',')]);
+        app.settings.as_mut().unwrap().at = Setting::PanelSize;
+        let text = screen(&mut app, crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS);
+        assert!(text.contains("panel size") && text.contains("tall") && text.contains("or drag an edge"), "{text}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS).unwrap().save(format!("{path}/sizes.png")).unwrap();
+        }
+        press(&mut app, &[Key::Left]);
+        assert!(matches!(app.wish(), Some(Wish::Panel(-1))));
+        app.panel = false;
+        assert_eq!(app.zoom().unwrap(), 1);
+        assert!(!screen(&mut app, 100, 40).contains("panel size"));
+    }
+
+    #[test]
+    fn choices_follow_a_chat_to_its_new_id() {
+        let (mut app, _asks, _note) = linked();
+        for (old, new, batch) in [
+            ("!fb/1", "!fb/2", json!({"moved": {"!fb/1": "!fb/2"}})),
+            ("!wa/9@lid", "!wa/9@s.whatsapp.net", json!({"aliases": {"wa/9@lid": "wa/9@s.whatsapp.net"}})),
+        ] {
+            say(&mut app, old, &format!("${}/m", &old[1..]), "hi");
+            for what in [Setting::Mute, Setting::Pinned, Setting::Archive] {
+                app.flip(what, old).unwrap();
+            }
+            app.store.import_bridge(&batch).unwrap();
+            app.reload().unwrap();
+            for set in [&app.muted, &app.pinned, &app.archived] {
+                assert!(set.contains(new) && !set.contains(old), "{new}");
+            }
+            assert!(app.store.settings().unwrap().iter().all(|(name, _)| !name.ends_with(old)));
+        }
     }
 }

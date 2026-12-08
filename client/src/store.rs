@@ -84,6 +84,19 @@ const BRIDGE_TABLES: &str = "CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIM
         seen INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (room_id, person)) WITHOUT ROWID;
     INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);";
 
+/// What a person chose about one chat. Each is kept as a setting that ends with the chat's id.
+pub const CHOICES: [&str; 3] = ["mute:", "pin:", "archive:"];
+
+/// A chat got a new id, and keeps what was chosen about it.
+fn move_choices(tx: &rusqlite::Transaction, old: &str, new: &str) -> Result<()> {
+    for kind in CHOICES {
+        let (old, new) = (format!("{kind}{old}"), format!("{kind}{new}"));
+        tx.prepare_cached("UPDATE OR IGNORE settings SET name = ?2 WHERE name = ?1")?.execute((&old, &new))?;
+        tx.prepare_cached("DELETE FROM settings WHERE name = ?1 AND ?1 <> ?2")?.execute((&old, &new))?;
+    }
+    Ok(())
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -291,7 +304,7 @@ impl Store {
         for table in ["events", "rooms", "seen", "others", "receipts", "room_features"] {
             tx.execute(&format!("DELETE FROM {table} WHERE {}", hit("room_id")), [id])?;
         }
-        for name in ["mute:", "pin:", "archive:"] {
+        for name in CHOICES {
             tx.execute(&format!("DELETE FROM settings WHERE substr(name, 1, {0}) = '{name}' AND {1}", name.len(), hit(&format!("substr(name, {})", name.len() + 1))), [id])?;
         }
         if whole {
@@ -418,6 +431,7 @@ impl Store {
                 )?;
                 tx.execute("UPDATE OR IGNORE rooms SET room_id = replace(room_id, ?1, ?2) WHERE instr(room_id, ?1)", (hidden, phone))?;
             }
+            move_choices(&tx, &format!("!{hidden}"), &format!("!{phone}"))?;
             // Or one person would count twice.
             tx.execute(
                 "UPDATE OR REPLACE receipts SET room_id = replace(room_id, ?1, ?2), person = replace(person, ?1, ?2)
@@ -429,6 +443,7 @@ impl Store {
         for (old, new) in batch["moved"].as_object().into_iter().flatten() {
             let new = new.as_str().filter(|new| new.starts_with("!fb/") && old.starts_with("!fb/")).context("moved chat")?;
             tx.execute("UPDATE events SET room_id = ?2, raw = json_set(raw, '$.room_id', ?2) WHERE room_id = ?1", (old, new))?;
+            move_choices(&tx, old, new)?;
             for table in ["rooms", "seen", "others", "receipts"] {
                 tx.execute(&format!("UPDATE OR IGNORE {table} SET room_id = ?2 WHERE room_id = ?1"), (old, new))?;
                 tx.execute(&format!("DELETE FROM {table} WHERE room_id = ?1"), [old])?;

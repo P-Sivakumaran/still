@@ -3,7 +3,7 @@
 use crate::app::{App, Wish};
 use crate::glyphs::{self, CELL_H, CELL_W};
 use crate::input::{Key, Mods};
-use crate::place::Place;
+use crate::place::{self, Place};
 use crate::shelf::{self, MenuKey, Presence, ShelfEvent, PANEL_COLS, PANEL_ROWS};
 use crate::shelf_host::{self, named_winit};
 use anyhow::{bail, Context, Result};
@@ -327,11 +327,10 @@ pub fn run_menu(app: App) -> Result<()> {
     let mut app = app;
     app.look(false)?;
     let loose = app.setting("panel-loose")?.as_deref() == Some("yes");
-    let zoom = app.setting("zoom")?.and_then(|zoom| zoom.parse().ok()).unwrap_or(0).clamp(-7, 7);
     let mut host = MenuHost {
         app,
         loose,
-        zoom,
+        zoom: 0,
         spawned: Instant::now(),
         dragged: false,
         gripped: None,
@@ -418,6 +417,12 @@ impl MenuHost {
         if self.moved.take().is_some()
             && let Some(place) = self.here()
         {
+            if self.presence == Presence::Panel {
+                let was = self.saved()?.map_or_else(|| self.first_size(), |was| (was.w, was.h));
+                if was != (place.w, place.h) {
+                    self.app.keep_setting("panel-size", "custom")?;
+                }
+            }
             self.app.keep_setting(&format!("{}-place", self.face()), &place.to_string())?;
             self.app.keep_setting("panel-loose", if self.loose { "yes" } else { "no" })?;
         }
@@ -437,6 +442,7 @@ impl MenuHost {
         self.app.keep_setting(&format!("{}-place", self.face()), "")?;
         if self.presence != Presence::Window {
             self.loose = false;
+            self.app.keep_setting("panel-size", "")?;
             self.app.keep_setting("panel-loose", "no")?;
         }
         if self.presence == Presence::Tucked { Ok(()) } else { self.apply(event_loop) }
@@ -501,7 +507,8 @@ impl MenuHost {
     /// Does what the settings screen asked of the window.
     fn grant(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         match self.app.wish() {
-            Some(Wish::Size(by)) => self.resize_text(by),
+            Some(Wish::Size(by)) => self.resize_text(event_loop, by),
+            Some(Wish::Panel(by)) => self.next_size(event_loop, by),
             Some(Wish::Top) => self.flip_top(),
             Some(Wish::Home) => self.go_home(event_loop),
             Some(Wish::Update) => {
@@ -523,12 +530,78 @@ impl MenuHost {
         self.set_level()
     }
 
-    fn resize_text(&mut self, by: i32) -> Result<()> {
-        let own = self.window.as_ref().map_or(1, |window| window.scale_factor().round() as i32);
-        self.zoom = (own + self.zoom + by).clamp(1, 8) - own;
-        self.app.keep_setting("zoom", &self.zoom.to_string())?;
+    /// The screen's own scale.
+    fn own(&self) -> i32 {
+        self.window.as_ref().map_or(1, |window| window.scale_factor().round() as i32)
+    }
+
+    /// The smallest panel, with room for its text.
+    fn first_size(&self) -> (i32, i32) {
+        let grown = place::growth(self.own(), self.zoom);
+        let (_, w, h) = place::SIZES[0];
+        ((f64::from(w) * grown) as i32, (f64::from(h) * grown) as i32)
+    }
+
+    /// Bigger text in the panel makes the panel bigger, so as much of the chat still fits.
+    fn resize_text(&mut self, event_loop: &ActiveEventLoop, by: i32) -> Result<()> {
+        let own = self.own();
+        let zoom = (own + self.zoom + by).clamp(1, 8) - own;
+        if self.presence == Presence::Panel
+            && let Some(here) = self.here()
+        {
+            let was = std::mem::replace(&mut self.zoom, zoom);
+            let least = self.first_size();
+            if by > 0 && here.screen(&shelf_host::screens(event_loop)).is_some_and(|screen| least.0 > screen.w || least.1 > screen.h) {
+                self.zoom = was;
+                self.app.set_status("no room for bigger text".to_string());
+                return Ok(());
+            }
+            let grown = place::growth(own, zoom) / place::growth(own, was);
+            let side = |side: i32| (f64::from(side) * grown).round() as i32;
+            self.resize_panel(event_loop, here, (side(here.w), side(here.h)))?;
+        }
+        self.zoom = zoom;
+        self.app.keep_setting(&format!("{}-zoom", self.face()), &zoom.to_string())?;
         self.set_scale();
         Ok(())
+    }
+
+    fn next_size(&mut self, event_loop: &ActiveEventLoop, by: i32) -> Result<()> {
+        let Some(here) = self.here().filter(|_| self.presence == Presence::Panel) else { return Ok(()) };
+        let name = self.app.panel_size()?;
+        let count = place::SIZES.len() as i32;
+        let next = place::SIZES.iter().position(|size| size.0 == name).map_or(0, |at| (at as i32 + by).rem_euclid(count));
+        let (name, w, h) = place::SIZES[next as usize];
+        let grown = place::growth(self.own(), self.zoom);
+        self.resize_panel(event_loop, here, ((f64::from(w) * grown) as i32, (f64::from(h) * grown) as i32))?;
+        self.app.keep_setting("panel-size", name)
+    }
+
+    /// Sizes the open panel, keeps all of it on the screen, and remembers it.
+    fn resize_panel(&mut self, event_loop: &ActiveEventLoop, here: Place, size: (i32, i32)) -> Result<()> {
+        let Some(screen) = here.screen(&shelf_host::screens(event_loop)) else { return Ok(()) };
+        let to = here.sized(size, screen);
+        if let Some(window) = &self.window {
+            let _ = window.request_inner_size(LogicalSize::new(to.w, to.h));
+            window.set_outer_position(LogicalPosition::new(to.x, to.y));
+        }
+        self.app.keep_setting("panel-place", &to.to_string())?;
+        if !self.loose {
+            self.dock(event_loop, LogicalSize::new(to.w, to.h));
+        }
+        Ok(())
+    }
+
+    /// Puts a panel of this size under the icon.
+    fn dock(&self, event_loop: &ActiveEventLoop, size: LogicalSize<i32>) {
+        if let Some(window) = &self.window
+            && let Some(rect) = self.anchor.or_else(|| self.tray.as_ref()?.rect())
+        {
+            let (_, monitor_w, _) = shelf_host::display_metrics(event_loop);
+            let PhysicalSize { width, height } = size.to_physical::<u32>(window.scale_factor());
+            let (x, y) = shelf_host::place_under_icon(rect, width, height, monitor_w);
+            window.set_outer_position(PhysicalPosition::new(x, y));
+        }
     }
 
     /// Command keys that move or size the window. Returns whether `key` was one.
@@ -541,8 +614,8 @@ impl MenuHost {
             Key::Char('0') => self.go_home(event_loop)?,
             Key::Char(spot @ '1'..='9') => self.go_to_spot(event_loop, spot as u32 - '0' as u32),
             Key::Char('t') => self.flip_top()?,
-            Key::Char('=' | '+') => self.resize_text(1)?,
-            Key::Char('-') => self.resize_text(-1)?,
+            Key::Char('=' | '+') => self.resize_text(event_loop, 1)?,
+            Key::Char('-') => self.resize_text(event_loop, -1)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -578,6 +651,7 @@ impl MenuHost {
         }
         self.app.in_panel(self.presence == Presence::Panel);
         self.app.look(self.presence != Presence::Tucked)?;
+        self.zoom = self.app.zoom()?;
         match self.presence {
             Presence::Tucked => {
                 self.window = None;
@@ -601,11 +675,13 @@ impl MenuHost {
         self.set_scale();
         if let Some(window) = &self.window {
             window.set_ime_allowed(true);
-            if let Some(rect) = self.anchor.or_else(|| self.tray.as_ref()?.rect()).filter(|_| !self.loose) {
-                let (_, monitor_w, _) = shelf_host::display_metrics(event_loop);
-                let PhysicalSize { width, height } = window.inner_size();
-                let (x, y) = shelf_host::place_under_icon(rect, width, height, monitor_w);
-                window.set_outer_position(PhysicalPosition::new(x, y));
+            let mut size = window.inner_size().to_logical::<i32>(window.scale_factor());
+            if self.saved()?.is_none() {
+                size = self.first_size().into();
+                let _ = window.request_inner_size(size);
+            }
+            if !self.loose {
+                self.dock(event_loop, size);
             }
             window.focus_window();
         }

@@ -2,6 +2,14 @@
 
 use std::fmt;
 
+/// Panel sizes in points, at normal text. Wide has room for the list beside the chat.
+pub const SIZES: [(&str, i32, i32); 5] = [("small", 320, 320), ("medium", 400, 480), ("large", 560, 640), ("tall", 320, 640), ("wide", 640, 480)];
+
+/// How much the panel grows with its text. Smaller text shows more instead.
+pub fn growth(own: i32, zoom: i32) -> f64 {
+    (f64::from((own + zoom).clamp(1, 8)) / f64::from(own.max(1))).max(1.0)
+}
+
 /// How much of the top line has to be on a screen, so it can be grabbed.
 const GRIP: i32 = 64;
 
@@ -62,6 +70,12 @@ impl Place {
         }
     }
 
+    /// This with another size, and all of it on `screen`.
+    pub fn sized(self, (w, h): (i32, i32), screen: Self) -> Self {
+        let (w, h) = (w.min(screen.w), h.min(screen.h));
+        Self { x: self.x.clamp(screen.x, screen.x + screen.w - w), y: self.y.clamp(screen.y, screen.y + screen.h - h), w, h }
+    }
+
     /// One of nine spots on `screen`, laid out like a number pad: 7 is the top left, 3 the bottom right.
     pub fn at_spot(self, spot: u32, screen: Self) -> Self {
         let (across, down) = ((spot.clamp(1, 9) as i32 - 1) % 3, 2 - (spot.clamp(1, 9) as i32 - 1) / 3);
@@ -95,6 +109,15 @@ mod tests {
         let huge = Place { x: 10, y: 40, w: 5000, h: 5000 }.reachable(&[MAIN]);
         assert_eq!((huge.w, huge.h), (1280, 770));
         assert_eq!(panel.reachable(&[]), panel);
+    }
+
+    #[test]
+    fn panel_sizes_fit_the_screen_and_follow_the_text() {
+        let panel = Place { x: 1000, y: 500, w: 320, h: 320 };
+        assert_eq!(panel.sized((560, 640), MAIN), Place { x: 720, y: 160, w: 560, h: 640 });
+        assert_eq!(panel.sized((9000, 9000), MAIN), MAIN);
+        assert_eq!((growth(2, 0), growth(2, 1), growth(2, -1), growth(1, 1)), (1.0, 1.5, 1.0, 2.0));
+        assert_eq!((SIZES[0].1 as u32, SIZES[0].2 as u32), (u32::from(crate::shelf::PANEL_COLS) * 8, u32::from(crate::shelf::PANEL_ROWS) * 16));
     }
 
     #[test]
