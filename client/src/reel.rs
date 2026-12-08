@@ -54,7 +54,7 @@ impl Reel {
 }
 
 /// Decodes a stranger's bytes. The format comes from the bytes, not from a name. Only something
-/// that was sent as a gif or sticker may be a video. See-through parts show `ground`.
+/// that was sent as a gif, sticker, or video may be one. Its first seconds loop. See-through parts show `ground`.
 pub fn decode(bytes: &[u8], may_be_video: bool, ground: [u8; 3]) -> Result<Reel> {
     match image::guess_format(bytes) {
         Ok(ImageFormat::Gif) => {

@@ -38,6 +38,8 @@ var (
 	Fetches = make(chan [2]string, 8)
 	Sends   = make(chan string, 8)
 	Logins  = make(chan string, 1)
+	// Reads is what a person read in still. Only the WhatsApp bridge listens.
+	Reads = make(chan string, 64)
 	// Pins is one six-digit Messenger PIN. It is not logged and not stored.
 	Pins = make(chan string, 1)
 )
@@ -127,6 +129,12 @@ func readInput(lines *bufio.Scanner) {
 			default:
 				r, _ := Parse(rest)
 				Emit(Object{"type": "sent", "n": r.N, "error": "Not sent: too many messages are waiting"})
+			}
+			continue
+		case "read":
+			select {
+			case Reads <- rest:
+			default:
 			}
 			continue
 		case "login":

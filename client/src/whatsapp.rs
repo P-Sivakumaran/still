@@ -148,6 +148,8 @@ pub enum Ask {
     File(String),
     /// A message the person confirmed.
     Send(Value),
+    /// What the person read, when they chose to tell WhatsApp.
+    Read(Value),
     /// A login the person copied.
     Login(Value),
     /// Six digits, typed once. Not saved.
@@ -376,6 +378,8 @@ pub(crate) fn converse(
                     }
                     Ask::Stop => return Ok(saved),
                     Ask::Send(message) => writeln!(input, "send {message}")?,
+                    Ask::Read(read) if net == Net::WhatsApp => writeln!(input, "read {read}")?,
+                    Ask::Read(_) => {}
                 }
                 continue;
             }

@@ -20,11 +20,15 @@ pub(super) enum Row {
     Theme,
     List,
     Photos,
+    /// What loads in the chat by itself.
+    Media,
     Size,
     PanelSize,
     HideWindow,
     HidePanel,
     Seen,
+    /// Tell WhatsApp what was read here.
+    Tell,
     Ready,
     Fold,
     Archived,
@@ -42,6 +46,7 @@ pub(super) enum Row {
     Find,
     EraseChat,
     Top,
+    Opens,
     Home,
     Update,
 }
@@ -67,7 +72,7 @@ impl App {
         if self.settings.as_ref().is_some_and(|settings| settings.room.is_some()) {
             return vec![Row::Head("only on this Mac"), Row::Pinned, Row::Mute, Row::Archive, Row::Unseen, Row::Find, Row::EraseChat];
         }
-        let mut rows = vec![Row::Head("look"), Row::Theme, Row::List, Row::Fold, Row::Photos];
+        let mut rows = vec![Row::Head("look"), Row::Theme, Row::List, Row::Fold, Row::Photos, Row::Media];
         if self.shelf {
             rows.push(Row::Size);
             if self.panel {
@@ -78,7 +83,7 @@ impl App {
         if self.shelf {
             rows.push(Row::HidePanel);
         }
-        rows.extend([Row::Seen, Row::Head("messages"), Row::Ready, Row::Nudge]);
+        rows.extend([Row::Seen, Row::Tell, Row::Head("messages"), Row::Ready, Row::Nudge]);
         if !self.archived.is_empty() {
             rows.push(Row::Archived);
         }
@@ -96,7 +101,11 @@ impl App {
             rows.push(Row::Pin);
         }
         if self.shelf {
-            rows.extend([Row::Head(if self.panel { "this panel" } else { "this window" }), Row::Top, Row::Home, Row::Update]);
+            rows.extend([Row::Head(if self.panel { "this panel" } else { "this window" }), Row::Top]);
+            if self.panel {
+                rows.push(Row::Opens);
+            }
+            rows.extend([Row::Home, Row::Update]);
         }
         rows
     }
@@ -111,6 +120,11 @@ impl App {
             Row::List => ("chat list", if self.tall == 2 { "compact" } else { "roomy" }.to_string(), "space between chats"),
             Row::Photos if self.theme().shades.is_empty() => ("photos", "full color".to_string(), "this theme has no retro photos"),
             Row::Photos => ("photos", if self.retro { "retro" } else { "full color" }.to_string(), "retro uses the theme's few colors"),
+            Row::Media => {
+                let (_, name, about) = Loads::ALL[self.loads as usize];
+                ("media in chats", name.to_string(), about)
+            }
+            Row::Opens => ("panel opens", if self.stays_put()? { "where you left it" } else { "under the icon" }.to_string(), "after you move it"),
             Row::Size => {
                 let zoom = self.zoom()?;
                 ("text size", if zoom == 0 { "normal".to_string() } else { format!("{zoom:+}") }, if self.panel { "the panel grows with it" } else { "left is smaller, right is bigger" })
@@ -119,6 +133,7 @@ impl App {
             Row::HideWindow => ("hide words in window", yes(self.hides[0]), "shown only under the pointer"),
             Row::HidePanel => ("hide words in panel", yes(self.hides[1]), "shown only under the pointer"),
             Row::Seen => ("keep who has seen", yes(self.shows_seen), "stays on this Mac. no erases it"),
+            Row::Tell => ("tell WhatsApp I read", yes(self.tells), "clears it on your phone. blue ticks"),
             Row::Ready => ("type right away", yes(self.ready), "opening a chat starts a message"),
             Row::Fold => ("fold chat list", yes(self.folded), "a wide window shows only the chat"),
             Row::Archived => ("show archived", yes(self.shows_archived), "until still closes"),
@@ -195,6 +210,11 @@ impl App {
         // Once there was one for both.
         let kept = if own.is_some() { own } else { self.setting("zoom")? };
         Ok(kept.and_then(|zoom| zoom.parse().ok()).unwrap_or(0).clamp(-7, 7))
+    }
+
+    /// Whether a moved panel opens where it was left, not under its icon.
+    pub fn stays_put(&self) -> Result<bool> {
+        Ok(self.setting("panel-stays")?.as_deref() == Some("yes"))
     }
 
     /// The name of the panel's size, or "custom" after an edge was dragged.
@@ -356,6 +376,16 @@ impl App {
                 self.retro = !self.retro;
                 self.store.set("retro", keep(self.retro))?;
             }
+            Row::Media => {
+                let count = Loads::ALL.len();
+                let (loads, name, _) = Loads::ALL[(self.loads as usize + if by < 0 { count - 1 } else { 1 }) % count];
+                self.loads = loads;
+                self.media.clear();
+                self.wanted.clear();
+                self.laid_out = 0;
+                self.store.set("media", name)?;
+            }
+            Row::Opens => self.store.set("panel-stays", keep(!self.stays_put()?))?,
             Row::HideWindow => {
                 self.hides[0] = !self.hides[0];
                 self.store.set("hide-window", keep(self.hides[0]))?;
@@ -389,6 +419,11 @@ impl App {
                 self.store.keep_seen(true)?;
                 self.reload()?;
             }
+            Row::Tell if self.tells => {
+                self.tells = false;
+                self.untold.clear();
+                self.store.set("tell-read", "no")?;
+            }
             Row::Size => self.wish = Some(Wish::Size(if by < 0 { -1 } else { 1 })),
             Row::PanelSize => self.wish = Some(Wish::Panel(if by < 0 { -1 } else { 1 })),
             Row::Top => self.wish = Some(Wish::Top),
@@ -417,7 +452,7 @@ impl App {
             }
             Row::Account(net) if self.account(net) == "not linked" => self.linking = Some(Linking::Warn(net)),
             Row::Account(_) if self.leaving.is_some() => {}
-            Row::Seen | Row::Update | Row::Account(_) | Row::Erase(_) | Row::EraseChat => {
+            Row::Seen | Row::Tell | Row::Update | Row::Account(_) | Row::Erase(_) | Row::EraseChat => {
                 if let Some(settings) = &mut self.settings {
                     settings.sure = true;
                 }
@@ -435,6 +470,7 @@ impl App {
             Row::Erase(Net::Messenger) => "Delete the saved Messenger messages from this Mac? Your account keeps its own. Linking again brings back only some.",
             Row::EraseChat => "Delete this chat from this Mac? There is no undo. Your phone and the other person keep theirs.",
             Row::Seen => "This erases who has seen your messages, and when.",
+            Row::Tell => "Opening a WhatsApp chat here will clear it on your phone. People will also see blue ticks, unless read receipts are off in WhatsApp's own privacy settings.",
             Row::Update => "still will restart. Unsent messages will be lost.",
             Row::Account(Net::WhatsApp) => "This logs still out of WhatsApp. Linking again needs your phone. Saved messages stay on this Mac.",
             Row::Account(_) => "This deletes the login here, but Meta keeps it open until you log it out: Settings, Accounts Center, Password and security, Where you're logged in. Saved messages stay.",
@@ -449,6 +485,10 @@ impl App {
                 self.store.keep_seen(false)?;
                 self.status = "forgot who has seen your messages".to_string();
                 self.reload()?;
+            }
+            Row::Tell => {
+                self.tells = true;
+                self.store.set("tell-read", "yes")?;
             }
             Row::Update => self.wish = Some(Wish::Update),
             Row::Erase(net) => {
@@ -560,6 +600,7 @@ impl App {
             let y = area.bottom() - 1;
             let yes = match at {
                 Row::Seen => " y erase ",
+                Row::Tell => " y turn on ",
                 Row::Update => " y update ",
                 Row::Erase(_) | Row::EraseChat => " y delete ",
                 _ => " y unlink ",

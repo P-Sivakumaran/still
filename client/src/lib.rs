@@ -9,6 +9,7 @@ pub mod app;
 pub mod brand;
 pub mod bridge;
 pub mod demo;
+pub mod edit;
 pub mod files;
 pub mod glyphs;
 pub mod icons;

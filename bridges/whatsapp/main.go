@@ -106,6 +106,7 @@ func run(mode, dir string) error {
 	}
 	go b.chores()
 	go pipe.Serve(b.send)
+	go b.tellRead()
 	for item := range codes {
 		switch item.Event {
 		case "code":
@@ -230,6 +231,12 @@ func (b *bridge) handle(evt any) bool {
 	case *events.Receipt:
 		if r, ok := receipt(evt, b); ok {
 			pipe.Hear(r)
+		} else if r, ok = readElsewhere(evt, b); ok {
+			pipe.Hear(r)
+		}
+	case *events.MarkChatAsRead:
+		if r, ok := markedElsewhere(evt, b); ok {
+			pipe.Hear(r)
 		}
 	case *events.GroupInfo:
 		if len(evt.Join)+len(evt.Leave) > 0 {
@@ -340,7 +347,7 @@ func (b *bridge) groupSize(chat types.JID) {
 }
 
 // receipt is what someone else's phone says about messages of yours. Your own
-// devices say the same things about messages you read, which still ignores.
+// devices say the same things about messages you read, which readElsewhere takes.
 func receipt(evt *events.Receipt, r resolver) (pipe.Receipt, bool) {
 	seen := evt.Type == types.ReceiptTypeRead || evt.Type == types.ReceiptTypePlayed
 	if evt.IsFromMe || skipChat(evt.Chat) || (!seen && evt.Type != types.ReceiptTypeDelivered) {

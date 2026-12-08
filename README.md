@@ -2,7 +2,7 @@
 
 still is a chat app for WhatsApp, Instagram, and Messenger, drawn in pixels. It runs in the Mac menu bar, in a window, or in a terminal.
 
-It talks to each network directly from your Mac. There is no server of ours, no account to make, and no tracking. It can't send read receipts or show people that you're typing.
+It talks to each network directly from your Mac. There is no server of ours, no account to make, and no tracking. It can't show people that you're typing, and it sends no read receipts unless you turn them on for WhatsApp.
 
 ![One window in six themes](docs/images/themes.png)
 
@@ -12,7 +12,7 @@ It talks to each network directly from your Mac. There is no server of ours, no 
 ## What it does
 
 - Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only.
-- Photos, GIFs, stickers, and video inside the chat, in full color or in the theme's palette.
+- Photos, GIFs, stickers, and video inside the chat, in full color or in the theme's palette. You choose what loads by itself.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
 - Pin, mute, archive, and drafts, which stay on your Mac.
@@ -51,6 +51,7 @@ Everything can be clicked. These are the keys worth knowing:
 |---|---|
 | `enter` | open a chat, then send |
 | `esc` | go back |
+| `shift` or `alt` with arrows | select, or move by word, while writing |
 | `/` | find a chat or a message |
 | `s` | pick a message to reply, react, copy, edit, or unsend |
 | `.` | options for this chat |

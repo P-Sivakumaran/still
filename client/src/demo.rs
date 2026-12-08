@@ -50,7 +50,7 @@ pub fn hill(width: u32) -> image::RgbImage {
 pub fn reel(kind: Kind) -> Option<Reel> {
     match kind {
         Kind::Photo => Some(Reel::still(hill(640))),
-        Kind::Gif => {
+        Kind::Gif | Kind::Video => {
             // The sun bounces.
             let frame = |n: i32| {
                 let mut image = hill(320);

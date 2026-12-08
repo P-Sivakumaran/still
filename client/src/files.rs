@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const MOST: u64 = 30 * 1024 * 1024;
 
@@ -119,16 +119,33 @@ pub fn keep(folder: &Path, wanted: &str, bytes: &[u8]) -> Result<PathBuf> {
     bail!("there are too many files called {clean}")
 }
 
+#[cfg(not(test))]
 pub fn copy(text: &str) -> Result<()> {
-    let mut child = Command::new("/usr/bin/pbcopy").env("LC_CTYPE", "UTF-8").stdin(Stdio::piped()).spawn()?;
+    let mut child = Command::new("/usr/bin/pbcopy").env("LC_CTYPE", "UTF-8").stdin(std::process::Stdio::piped()).spawn()?;
     child.stdin.take().context("pbcopy")?.write_all(text.as_bytes())?;
     child.wait()?;
     Ok(())
 }
 
+#[cfg(not(test))]
 pub fn pasted() -> Result<String> {
     let out = Command::new("/usr/bin/pbpaste").env("LC_CTYPE", "UTF-8").output()?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// Tests have a clipboard of their own, so they leave yours alone.
+#[cfg(test)]
+thread_local!(static CLIPBOARD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+
+#[cfg(test)]
+pub fn copy(text: &str) -> Result<()> {
+    CLIPBOARD.set(text.to_string());
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn pasted() -> Result<String> {
+    Ok(CLIPBOARD.with_borrow(Clone::clone))
 }
 
 #[cfg(test)]
