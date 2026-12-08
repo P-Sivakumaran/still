@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/armadilloutil"
 	"go.mau.fi/whatsmeow/proto/waArmadilloApplication"
+	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMediaTransport"
@@ -303,7 +305,8 @@ func (b *bridge) consumer(c *waConsumerApplication.ConsumerApplication_Content) 
 		if name == "" {
 			name = "document"
 		}
-		document := b.locked("m.file", name, whatsmeow.MediaDocument, t.GetIntegral().GetTransport())
+		sent := t.GetIntegral().GetTransport()
+		document := b.locked(pipe.FileKind(sent.GetAncillary().GetMimetype()), name, whatsmeow.MediaDocument, sent)
 		document.preview = nil
 		return []part{document}
 	case c.GetStickerMessage() != nil:
@@ -323,9 +326,72 @@ func (b *bridge) consumer(c *waConsumerApplication.ConsumerApplication_Content) 
 		if name == "" {
 			name = "location"
 		}
-		return []part{{content: object{"msgtype": "m.location", "body": name, "geo_uri": fmt.Sprintf("geo:%f,%f", place.GetDegreesLatitude(), place.GetDegreesLongitude())}}}
+		return spot(place, name)
+	case c.GetLiveLocationMessage() != nil:
+		live := c.GetLiveLocationMessage()
+		return spot(live.GetLocation(), join([]string{"live location, where it started", live.GetCaption().GetText()}))
+	case c.GetContactMessage() != nil:
+		return []part{{content: text(contact(c.GetContactMessage()))}}
+	case c.GetContactsArrayMessage() != nil:
+		var cards []string
+		for _, card := range c.GetContactsArrayMessage().GetContacts() {
+			cards = append(cards, contact(card))
+		}
+		if len(cards) > 0 {
+			return []part{{content: text(strings.Join(cards, "\n"))}}
+		}
+	case c.GetPollCreationMessage() != nil:
+		poll := c.GetPollCreationMessage()
+		lines := []string{"poll: " + poll.GetName()}
+		for _, option := range poll.GetOptions() {
+			lines = append(lines, "- "+option.GetOptionName())
+		}
+		return []part{{content: text(strings.Join(append(lines, "vote on your phone"), "\n"))}}
+	case c.GetGroupInviteMessage() != nil:
+		return notice("invite to a group, join on your phone")
 	}
 	return other
+}
+
+func spot(at *waConsumerApplication.ConsumerApplication_Location, words string) []part {
+	content := object{"msgtype": "m.location", "body": words}
+	if geo := pipe.Geo(at.GetDegreesLatitude(), at.GetDegreesLongitude()); geo != "" {
+		content["geo_uri"] = geo
+	}
+	return []part{{content: content}}
+}
+
+func contact(m *waConsumerApplication.ConsumerApplication_ContactMessage) string {
+	card, err := m.Decode()
+	if err != nil {
+		return "contact, open it on your phone"
+	}
+	return pipe.Contact(card.GetAncillary().GetDisplayName(), card.GetIntegral().GetVcard())
+}
+
+// What goes away after a day or sooner.
+var fleeting = regexp.MustCompile("STORY|QUICKSNAP|NOTE_|STATUS")
+
+// cover is the picture of a shared post, or nil. Links to websites stay words,
+// and so does anything that goes away, such as a story.
+func (b *bridge) cover(x *waArmadilloXMA.ExtendedContentMessage) *part {
+	if x.GetTargetExpiringAtSec() != 0 || fleeting.MatchString(x.GetTargetType().String()) || x.GetTargetType() == waArmadilloXMA.ExtendedContentMessage_MSG_EXTERNAL_LINK_SHARE {
+		return nil
+	}
+	for _, cta := range x.GetCtas() {
+		if meta.Story(cta.GetNativeURL()) || meta.Story(meta.Link(cta.GetActionURL())) {
+			return nil
+		}
+	}
+	for _, raw := range x.GetPreviews() {
+		image, err := armadilloutil.Unmarshal(&waMediaTransport.ImageTransport{}, raw, 2)
+		if err != nil || image.GetIntegral().GetTransport().GetIntegral().GetDirectPath() == "" {
+			continue
+		}
+		p := b.locked("m.image", "post", whatsmeow.MediaImage, image.GetIntegral().GetTransport())
+		return &p
+	}
+	return nil
 }
 
 func (b *bridge) armadillo(c *waArmadilloApplication.Armadillo_Content) []part {
@@ -364,9 +430,20 @@ func (b *bridge) armadillo(c *waArmadilloApplication.Armadillo_Content) []part {
 		x := c.GetExtendedContentMessage()
 		lines := []string{x.GetMessageText(), x.GetTitleText(), x.GetSubtitleText()}
 		for _, cta := range x.GetCtas() {
-			lines = append(lines, webLink(cta.GetNativeURL()), webLink(cta.GetActionURL()))
+			lines = append(lines, meta.Link(cta.GetNativeURL()), meta.Link(cta.GetActionURL()))
 		}
-		if words := join(lines); words != "" {
+		words := join(lines)
+		for _, cta := range x.GetCtas() {
+			for _, link := range []string{cta.GetNativeURL(), cta.GetActionURL()} {
+				if at := meta.Spot(link); at != "" {
+					return []part{{content: object{"msgtype": "m.location", "body": words, "geo_uri": at}}}
+				}
+			}
+		}
+		if cover := b.cover(x); cover != nil {
+			return caption(*cover, words)
+		}
+		if words != "" {
 			return []part{{content: text(words)}}
 		}
 	}

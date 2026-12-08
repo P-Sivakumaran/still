@@ -670,6 +670,9 @@ pub(super) fn draw_page(buf: &mut Buffer, area: Rect, look: &Theme, lines: &[Str
         if line.starts_with("enter ") {
             spot(0, line.find(GAP).unwrap_or(line.len()), Key::Enter);
         }
+        if line.starts_with("c  ") {
+            spot(0, line.len(), Key::Char('c'));
+        }
         if !left && let Some(n @ '1'..='3') = line.chars().next() && line[1..].starts_with("  ") {
             spot(0, line.len(), Key::Char(n));
         }

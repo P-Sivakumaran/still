@@ -9,6 +9,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"still/pipe"
 )
 
 const unreadable = "something still cannot show, open it on your phone"
@@ -126,6 +127,18 @@ func richText(m *waE2E.AIRichResponseMessage) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// richSpots is where the places in an AI answer are.
+func richSpots(m *waE2E.AIRichResponseMessage) (spots []string) {
+	for _, sub := range m.GetSubmessages() {
+		for _, at := range sub.GetMapMetadata().GetAnnotations() {
+			if at := pipe.Geo(at.GetLatitude(), at.GetLongitude()); at != "" && len(spots) < 30 {
+				spots = append(spots, at)
+			}
+		}
+	}
+	return spots
 }
 
 func unifiedText(value any, add func(string)) {

@@ -38,6 +38,12 @@ fn in_app() -> bool {
 }
 
 fn run() -> Result<ExitCode> {
+    // still started itself for this, see helper.rs.
+    if let [_, flag, what] = &env::args().collect::<Vec<_>>()[..]
+        && flag == "--helper"
+    {
+        return Ok(if still_chat::helper::serve(what).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
     let args = Args::parse()?;
     if let Some(dir) = &args.brand {
         fs::create_dir_all(dir.join("still.iconset"))?;

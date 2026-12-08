@@ -52,10 +52,15 @@ fn cookies(text: &str) -> Option<&str> {
 }
 
 fn find(net: Net, text: &str) -> Option<Value> {
-    let cookies = cookies(text)?;
+    let all: Vec<_> = cookies(text)?.split(';').filter_map(|cookie| cookie.trim().split_once('=')).collect();
+    pick(net, &all)
+}
+
+/// Only the cookies a login needs, or none if one is missing.
+pub fn pick<T: AsRef<str>>(net: Net, all: &[(T, T)]) -> Option<Value> {
     let value = |name: &str| {
-        let value = cookies.split(';').find_map(|cookie| cookie.trim().strip_prefix(name)?.strip_prefix('='))?;
-        let plain = |b: u8| b.is_ascii_graphic() && !b"\"\\^&".contains(&b);
+        let value = all.iter().find(|(named, _)| named.as_ref() == name)?.1.as_ref();
+        let plain = |b: u8| b.is_ascii_graphic() && !b"\"\\^&;".contains(&b);
         (!value.is_empty() && value.len() < 512 && value.bytes().all(plain)).then(|| value.to_string())
     };
     let (needed, useful) = wanted(net);
@@ -69,6 +74,25 @@ fn find(net: Net, text: &str) -> Option<Value> {
         }
     }
     Some(login)
+}
+
+/// The line the sign-in window prints. It is checked again here.
+pub fn from_window(net: Net, line: &str) -> Option<Value> {
+    let login: Value = serde_json::from_str(line).ok()?;
+    let all: Vec<_> = login.as_object()?.iter().filter_map(|(name, value)| Some((name.as_str(), value.as_str()?))).collect();
+    pick(net, &all)
+}
+
+/// Whether a host is the site or a part of it. `notinstagram.com` is not.
+pub fn belongs(site: &str, host: &str) -> bool {
+    host == site || host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// Whether the page is the network's own and no longer asks for a password, a code, or a check.
+pub fn past_questions(site: &str, host: &str, path: &str) -> bool {
+    let asks = ["login", "challenge", "checkpoint", "two_factor", "two_step", "auth_platform", "recover", "consent", "suspended"];
+    // Instagram's page for saving the login comes after its questions.
+    belongs(site, host) && (path.starts_with("/accounts/onetap") || !asks.iter().any(|word| path.contains(word)))
 }
 
 #[cfg(test)]
@@ -87,5 +111,26 @@ mod tests {
         let curl = "curl 'https://www.facebook.com/messages/?xs=no&c_user=1' -H 'Cookie: sb=S; datr=D; c_user=42; xs=7%3Aab%3A2; presence=P'";
         assert_eq!(find(Net::Messenger, curl).unwrap(), json!({"xs": "7%3Aab%3A2", "c_user": "42", "datr": "D", "sb": "S"}));
         assert!(find(Net::Instagram, curl).is_none(), "a Facebook login is not an Instagram one");
+    }
+
+    #[test]
+    fn the_window_is_done_only_past_the_questions_and_on_the_real_site() {
+        for (host, path) in [("www.instagram.com", "/"), ("www.instagram.com", "/accounts/onetap/"), ("instagram.com", "/direct/inbox/")] {
+            assert!(past_questions("instagram.com", host, path), "{host}{path}");
+        }
+        for (host, path) in [
+            ("www.instagram.com", "/accounts/login/two_factor"),
+            ("www.instagram.com", "/challenge/1/"),
+            ("www.instagram.com", "/auth_platform/codeentry/"),
+            ("notinstagram.com", "/"),
+            ("instagram.com.example", "/"),
+            ("www.facebook.com", "/"),
+        ] {
+            assert!(!past_questions("instagram.com", host, path), "{host}{path}");
+        }
+        assert!(!past_questions("facebook.com", "www.facebook.com", "/two_step_verification/authentication/"));
+        let line = r#"{"xs":"7%3Aab","c_user":"42","datr":"D","other":"SECRET"}"#;
+        assert_eq!(from_window(Net::Messenger, line).unwrap(), json!({"xs": "7%3Aab", "c_user": "42", "datr": "D"}));
+        assert!(from_window(Net::Instagram, line).is_none() && from_window(Net::Messenger, "").is_none());
     }
 }

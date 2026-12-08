@@ -165,7 +165,7 @@ func (b *bridge) stay(jar *cookies.Cookies) error {
 		b.disconnect()
 		if stop := explain(err); stop != nil {
 			if b.linking && errors.Is(stop, errUnlinked) {
-				return errors.New("Facebook did not accept that login. Copy it again")
+				return errors.New("Facebook did not accept that login. Sign in again")
 			}
 			return b.gaveUp(stop)
 		}

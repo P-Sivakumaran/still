@@ -46,6 +46,22 @@ pub fn hill(width: u32) -> image::RgbImage {
     })
 }
 
+/// A made-up town. The demo asks nobody for a real one.
+pub fn streets() -> image::RgbImage {
+    image::RgbImage::from_fn(900, 600, |x, y| {
+        let river = (f64::from(y) - 380.0 - 60.0 * (f64::from(x) / 140.0).sin()).abs();
+        let road = (x + y / 5) % 130 < 9 || (y + 900 - x / 7) % 95 < 9;
+        let pin = (i64::from(x) - 450).abs() + (i64::from(y) - 285).abs();
+        image::Rgb(match () {
+            _ if pin < 16 => [226, 70, 50],
+            _ if road && (river > 34.0 || x % 260 < 30) => [250, 246, 232],
+            _ if river < 34.0 => [126, 178, 214],
+            _ if (x / 130 + y / 95) % 5 == 0 => [168, 204, 150],
+            _ => [224, 218, 202],
+        })
+    })
+}
+
 /// What a download would bring.
 pub fn reel(kind: Kind) -> Option<Reel> {
     match kind {
@@ -72,6 +88,9 @@ pub fn store(chats: usize, messages: usize) -> Result<Store> {
     let mut jpeg = std::io::Cursor::new(Vec::new());
     hill(96).write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
     let thumb = base64::engine::general_purpose::STANDARD.encode(jpeg.into_inner());
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::imageops::thumbnail(&streets(), 150, 100).write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
+    let map = base64::engine::general_purpose::STANDARD.encode(jpeg.into_inner());
     let mut rooms = serde_json::Map::new();
     let mut events = Vec::new();
     for chat in 0..chats {
@@ -83,7 +102,9 @@ pub fn store(chats: usize, messages: usize) -> Result<Store> {
             let back = (messages - n - 1) as i64 * 37 * 60_000 / (1 + n as i64 % 3) + chat as i64 * 3 * 3_600_000;
             let mine = n % 5 == 1 || n % 5 == 2;
             let film = n == 31 || n == 36;
-            let mut content = if film {
+            let mut content = if n == 33 {
+                json!({"msgtype": "m.location", "body": "East ridge car park\nmeet by the gate", "geo_uri": "geo:54.4609,-3.0886", "still.thumbnail": map})
+            } else if film {
                 json!({"msgtype": "m.video", "body": "clip", "filename": "clip", "info": {"duration": 14000}})
             } else if n % 9 == 7 {
                 json!({"msgtype": "m.image", "body": "view from the top", "filename": "photo.jpg"})

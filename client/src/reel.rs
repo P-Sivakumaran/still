@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SANDBOX: &str = include_str!("reel.sb");
-/// The largest still or video frame. It fills the box in a chat on a Retina screen.
+/// The largest video frame. A smaller video keeps its size.
+const FILM: (u32, u32) = (960, 720);
+/// The largest still. It fills the box in a chat on a Retina screen.
 const BIG: (u32, u32) = (640, 480);
 /// A frame of something that loops, because all of those are held at once.
 const SMALL: (u32, u32) = (320, 240);
@@ -140,12 +142,12 @@ impl Film {
 
     pub fn start(bytes: &[u8]) -> Result<Self> {
         // `-re` reads at the speed it should be seen.
-        let mut child = ffmpeg(bytes, &["-re"], &["-vf", &scale(BIG, FILM_FPS), "-timelimit", "900"])?;
+        let mut child = ffmpeg(bytes, &["-re"], &["-vf", &film_scale(), "-timelimit", "900"])?;
         let mut output = BufReader::new(child.0.stdout.take().context("ffmpeg output")?);
         let next = Arc::new(Mutex::new((None, false)));
         let shared = Arc::clone(&next);
         std::thread::spawn(move || {
-            while let Ok(Some(frame)) = read_frame(&mut output, BIG) {
+            while let Ok(Some(frame)) = read_frame(&mut output, FILM) {
                 shared.lock().unwrap().0 = Some(frame);
             }
             shared.lock().unwrap().1 = true;
@@ -172,6 +174,11 @@ impl Drop for Stop {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn film_scale() -> String {
+    let (w, h) = FILM;
+    format!("fps={FILM_FPS},scale='min({w},iw)':'min({h},ih)':force_original_aspect_ratio=decrease")
 }
 
 fn scale((w, h): (u32, u32), fps: u32) -> String {

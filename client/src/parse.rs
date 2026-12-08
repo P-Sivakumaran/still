@@ -4,6 +4,7 @@
 //! galleries, bundled link previews, and view-once are the unstable fields
 //! bridges already send. Reading only the stable keys would hide them.
 
+use crate::helper::Spot;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::Value;
@@ -97,6 +98,10 @@ pub struct Item {
     pub duration_ms: Option<u64>,
     pub place: Option<String>,
     pub geo_uri: Option<String>,
+    /// Where the places in this message are. Only real ones.
+    pub places: Vec<Spot>,
+    /// Waits for the person, whatever the settings say, because the network is asked as them.
+    pub by_click: bool,
     pub prefetch: bool,
     pub open: OpenGate,
     pub waveform_stored: bool,
@@ -485,6 +490,8 @@ fn item_from_parts(
         duration_ms,
         place,
         geo_uri: content.get("geo_uri").and_then(Value::as_str).map(str::to_string),
+        by_click: content.get("still.click").and_then(Value::as_bool).unwrap_or(false),
+        places: if view_once { Vec::new() } else { places_of(content) },
         prefetch,
         open,
         waveform_stored: kind == Kind::Voice && waveform_stored,
@@ -515,6 +522,17 @@ fn item_from_parts(
             .and_then(|text| STANDARD.decode(text).ok()),
         newness: 0,
     }
+}
+
+/// `geo:51.5,-0.07`, and the same for each place in an AI answer.
+fn places_of(content: &Value) -> Vec<Spot> {
+    let more = content.get("still.places").and_then(Value::as_array).into_iter().flatten();
+    let read = |uri: &Value| {
+        let (lat, lon) = uri.as_str()?.strip_prefix("geo:")?.split([';', '?']).next()?.split_once(',')?;
+        // A height can follow.
+        crate::helper::spot(lat.parse().ok()?, lon.split(',').next()?.parse().ok()?)
+    };
+    content.get("geo_uri").into_iter().chain(more).filter_map(read).take(30).collect()
 }
 
 fn mxc_of(content: &Value) -> Option<String> {
@@ -991,7 +1009,10 @@ mod tests {
         assert_eq!(place.kind, Kind::Location);
         assert_eq!(place.place.as_deref(), Some("Cafe Rio"));
         assert_eq!(place.geo_uri.as_deref(), Some("geo:-33.86,151.21"));
+        assert_eq!(place.places, [(-33_860_000, 151_210_000)]);
         assert!(!place.prefetch);
+        let answer = only(&[message("$m", json!({"msgtype": "m.text", "body": "two", "still.places": ["geo:1,2;u=3", "geo:99,2", "x", "geo:3,4,5"]}))]);
+        assert_eq!(answer.places, [(1_000_000, 2_000_000), (3_000_000, 4_000_000)]);
 
         let timed = only(&[message("$v", json!({
             "msgtype": "m.text",

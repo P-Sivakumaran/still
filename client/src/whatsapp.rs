@@ -1,5 +1,6 @@
 //! Starts a bridge, gives it its key over a pipe, and saves what it says.
 
+use crate::helper::SignIn;
 use crate::login;
 use crate::private;
 use crate::store::Store;
@@ -44,7 +45,7 @@ impl Net {
     }
 
     /// The name of its folder, its Keychain item, its program, and its flag.
-    fn slug(self) -> &'static str {
+    pub fn slug(self) -> &'static str {
         match self {
             Net::WhatsApp => "whatsapp",
             Net::Instagram => "instagram",
@@ -191,6 +192,13 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
                 if net == Net::Messenger {
                     println!("{}\n", login::ENCRYPTED.join("\n"));
                 }
+                println!("Sign in to the window that opens. It closes by itself.");
+                let login = SignIn::open(net).ok().and_then(|window| window.poll(Duration::from_secs(14 * 60)).flatten());
+                if let Some(login) = login {
+                    let _ = ask.send(Ask::Login(login));
+                    return;
+                }
+                println!("No login came from a window. This way works too:\n");
                 login::steps(net).iter().for_each(|line| println!("{line}"));
                 loop {
                     let mut line = String::new();

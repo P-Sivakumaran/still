@@ -630,8 +630,11 @@ func plainParts(m *table.WrappedMessage) []part {
 			msgtype, label = "m.video", "gif"
 		case kind == table.AttachmentTypeAudio || kind == table.AttachmentTypeSoundBite:
 			msgtype, label = "m.audio", "audio"
-		case label == "":
-			label = "document"
+		default:
+			msgtype = pipe.FileKind(mime)
+			if label == "" {
+				label = "document"
+			}
 		}
 		p := media(msgtype, label, file{url: url})
 		info := object{}
@@ -684,10 +687,25 @@ func plainParts(m *table.WrappedMessage) []part {
 	}
 	lines := []string{m.Text}
 	for _, x := range m.XMAAttachments {
-		lines = append(lines, x.TitleText, x.SubtitleText, webLink(x.ActionUrl))
+		p, words := shared(x)
+		if p == nil {
+			lines = append(lines, words)
+			continue
+		}
+		p.content["body"] = words
+		parts = append(parts, *p)
+		if len(m.XMAAttachments) == 1 && len(parts) == 1 {
+			lines = append(lines, words)
+		}
 	}
 	if m.PollQuestion != "" {
 		lines = append(lines, "poll: "+m.PollQuestion)
+		if m.PollEventType == table.PollEventCreate {
+			for _, option := range m.PollOptions {
+				lines = append(lines, "- "+option.Text)
+			}
+			lines = append(lines, "vote on your phone")
+		}
 	}
 	if words := join(lines); words != "" {
 		if len(parts) == 1 && !parts[0].sticker {
@@ -702,11 +720,43 @@ func plainParts(m *table.WrappedMessage) []part {
 	return parts
 }
 
-func webLink(link string) string {
-	if strings.HasPrefix(link, "https://") {
-		return link
+// shared is a post, video, or place someone shared, and its words. A link to a
+// website stays words, and so does a story, because stories go away.
+func shared(x *table.WrappedXMA) (*part, string) {
+	cta := x.CTA
+	if cta == nil {
+		cta = &table.LSInsertAttachmentCta{}
 	}
-	return ""
+	words := join([]string{x.TitleText, x.SubtitleText, meta.Link(x.ActionUrl), meta.Link(cta.ActionUrl)})
+	for _, link := range []string{cta.NativeUrl, cta.ActionUrl, x.ActionUrl} {
+		if at := meta.Spot(link); at != "" {
+			return &part{content: object{"msgtype": "m.location", "geo_uri": at}}, words
+		}
+	}
+	website := cta.Type_ == "xma_web_url" && cta.TargetId == 0 && cta.NativeUrl == ""
+	story := meta.Story(meta.Link(x.ActionUrl)) || meta.Story(meta.Link(cta.ActionUrl)) || meta.Story(cta.NativeUrl) || strings.Contains(cta.Type_, "story")
+	if website || story {
+		return nil, words
+	}
+	var p part
+	switch {
+	case meta.Held(x.PlayableUrl) && (strings.HasPrefix(x.PlayableUrlMimeType, "video/") || x.ShouldAutoplayVideo):
+		p = media("m.video", "video", file{url: x.PlayableUrl})
+		if x.ShouldAutoplayVideo {
+			p.content["fi.mau.gif"] = true
+		}
+	case meta.Held(x.PreviewUrl):
+		p = media("m.image", "post", file{url: x.PreviewUrl})
+	default:
+		return nil, words
+	}
+	if words == "" {
+		words = p.content["filename"].(string)
+	}
+	if preview := x.PreviewUrl; preview != "" {
+		p.preview = func(ctx context.Context) []byte { return meta.Thumbnail(ctx, preview) }
+	}
+	return &p, words
 }
 
 // join puts lines together, without empty ones or repeats.

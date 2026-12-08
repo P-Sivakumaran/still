@@ -142,7 +142,7 @@ func (b *bridge) stay(linking bool) error {
 		if err != nil {
 			if stop := explain(err); stop != nil {
 				if linking && !linked && errors.Is(stop, errUnlinked) {
-					return errors.New("Instagram did not accept that login. Copy it again")
+					return errors.New("Instagram did not accept that login. Sign in again")
 				}
 				return b.gaveUp(stop)
 			}
