@@ -9,11 +9,11 @@ use crate::shelf_host::{self, named_winit};
 use anyhow::{bail, Context, Result};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
@@ -38,22 +38,19 @@ struct Host {
 }
 
 /// Rebuilds this checkout into `~/Applications/Still.app` and reopens it.
-pub fn start_update(detach: bool) -> Result<()> {
+fn update_script() -> Result<PathBuf> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.parent().context("the checkout has no parent")?;
     let script = root.join("scripts/update-app.sh");
     if !script.is_file() {
         bail!("update script is not in {}", script.display());
     }
-    let mut cmd = Command::new(script);
-    if detach {
-        cmd.arg("--detach");
-    }
-    cmd.stdin(std::process::Stdio::null());
-    if detach {
-        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    }
-    let status = cmd.status().context("start update")?;
+    Ok(script)
+}
+
+/// Updates from a terminal, and waits.
+pub fn start_update() -> Result<()> {
+    let status = Command::new(update_script()?).stdin(Stdio::null()).status().context("start update")?;
     if status.success() {
         Ok(())
     } else {
@@ -272,7 +269,59 @@ enum UserEvent {
     Menu(MenuEvent),
 }
 
+/// The parts of the icon's menu that change.
+struct MenuParts {
+    status: MenuItem,
+    write: MenuItem,
+    expand: MenuItem,
+    hide: CheckMenuItem,
+    top: CheckMenuItem,
+    panel: Submenu,
+    sizes: Vec<CheckMenuItem>,
+    update: MenuItem,
+}
+
+fn tray_menu() -> tray_icon::menu::Result<(Menu, MenuParts)> {
+    let item = |id: &str, text: &str| MenuItem::with_id(id, text, true, None);
+    let check = |id: &str, text: &str| CheckMenuItem::with_id(id, text, true, false, None);
+    let parts = MenuParts {
+        status: item("status", ""),
+        write: item("write", "New message"),
+        expand: item("expand", ""),
+        hide: check("hide", "Hide messages"),
+        top: check("top", "Keep on top"),
+        panel: Submenu::new("Panel size", true),
+        sizes: place::SIZES.iter().map(|(name, ..)| check(name, &format!("{}{}", name[..1].to_uppercase(), &name[1..]))).collect(),
+        update: item("update", ""),
+    };
+    for size in &parts.sizes {
+        parts.panel.append(size)?;
+    }
+    let text = Submenu::with_items("Text size", true, &[&item("bigger", "Bigger"), &item("smaller", "Smaller"), &item("normal", "Normal")])?;
+    let line = PredefinedMenuItem::separator;
+    let menu = Menu::with_items(&[
+        &parts.status,
+        &line(),
+        &parts.write,
+        &parts.expand,
+        &line(),
+        &parts.hide,
+        &parts.top,
+        &text,
+        &parts.panel,
+        &item("home", "Reset size and position"),
+        &line(),
+        &item("settings", "Settings"),
+        &parts.update,
+        &item("quit", "Quit still"),
+    ])?;
+    Ok((menu, parts))
+}
+
 struct MenuHost {
+    parts: Option<MenuParts>,
+    /// The update being built. Only one at a time.
+    updating: Option<Child>,
     app: App,
     presence: Presence,
     opened_at: Option<Instant>,
@@ -285,11 +334,6 @@ struct MenuHost {
     badge: i64,
     failed: Option<anyhow::Error>,
     tray: Option<TrayIcon>,
-    quit_id: Option<tray_icon::menu::MenuId>,
-    update_id: Option<tray_icon::menu::MenuId>,
-    expand_id: Option<tray_icon::menu::MenuId>,
-    home_id: Option<tray_icon::menu::MenuId>,
-    settings_id: Option<tray_icon::menu::MenuId>,
     anchor: Option<tray_icon::Rect>,
     defer_outside: bool,
     /// The panel was moved, so it stays where it is and open until it is put away.
@@ -327,7 +371,10 @@ pub fn run_menu(app: App) -> Result<()> {
     let mut app = app;
     app.look(false)?;
     let loose = app.setting("panel-loose")?.as_deref() == Some("yes");
+    app.in_panel(true);
     let mut host = MenuHost {
+        parts: None,
+        updating: None,
         app,
         loose,
         zoom: 0,
@@ -335,9 +382,6 @@ pub fn run_menu(app: App) -> Result<()> {
         dragged: false,
         gripped: None,
         moved: None,
-        expand_id: None,
-        home_id: None,
-        settings_id: None,
         presence: Presence::Tucked,
         opened_at: None,
         window: None,
@@ -349,8 +393,6 @@ pub fn run_menu(app: App) -> Result<()> {
         badge: 0,
         failed: None,
         tray: None,
-        quit_id: None,
-        update_id: None,
         anchor: None,
         defer_outside: true,
     };
@@ -365,22 +407,9 @@ impl MenuHost {
     }
 
     fn tray(&mut self) -> Result<TrayIcon> {
-        let menu = Menu::new();
-        let expand = MenuItem::new("Open window, or back to the panel", true, None);
-        let home = MenuItem::new("Put back where it was", true, None);
-        self.expand_id = Some(expand.id().clone());
-        self.home_id = Some(home.id().clone());
-        menu.append(&expand).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
-        menu.append(&home).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
-        let settings = MenuItem::new("Settings", true, None);
-        self.settings_id = Some(settings.id().clone());
-        menu.append(&settings).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
-        let update = MenuItem::new("Update still", true, None);
-        let quit = MenuItem::new("Quit still", true, None);
-        self.update_id = Some(update.id().clone());
-        self.quit_id = Some(quit.id().clone());
-        menu.append(&update).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
-        menu.append(&quit).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        let (menu, parts) = tray_menu().map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        self.parts = Some(parts);
+        self.refresh_menu()?;
         let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("still")
@@ -494,11 +523,108 @@ impl MenuHost {
         Ok(())
     }
 
+    /// Makes the icon's menu say what is true now.
+    fn refresh_menu(&self) -> Result<()> {
+        let Some(parts) = &self.parts else { return Ok(()) };
+        let window = self.presence == Presence::Window;
+        let (status, does) = self.app.menu_status();
+        parts.status.set_text(status);
+        parts.status.set_enabled(does);
+        parts.write.set_enabled(self.app.can_write());
+        parts.expand.set_text(if window { "Back to menu bar" } else { "Open in a window" });
+        parts.hide.set_checked(self.app.covered());
+        // Under the icon, the panel is always on top.
+        let free = window || self.loose;
+        parts.top.set_enabled(free);
+        parts.top.set_checked(!free || self.on_top()?);
+        parts.panel.set_enabled(!window);
+        let name = self.app.panel_size()?;
+        for (size, part) in place::SIZES.iter().zip(&parts.sizes) {
+            part.set_checked(size.0 == name);
+        }
+        parts.update.set_text(if self.updating.is_some() { "Updating..." } else { "Update still" });
+        parts.update.set_enabled(self.updating.is_none());
+        Ok(())
+    }
+
+    /// Does what was picked in the icon's menu.
+    fn choose(&mut self, event_loop: &ActiveEventLoop, id: &str) -> Result<()> {
+        match id {
+            "status" => {
+                if self.app.fix_status() {
+                    self.show(event_loop)?;
+                }
+            }
+            "write" => {
+                self.show(event_loop)?;
+                self.app.new_message();
+            }
+            "expand" => self.expand(event_loop)?,
+            "hide" => self.app.blink()?,
+            "top" => self.flip_top()?,
+            "bigger" | "smaller" | "normal" => {
+                // Open, so the change can be seen.
+                self.show(event_loop)?;
+                let by = match id {
+                    "bigger" => 1,
+                    "smaller" => -1,
+                    _ => -self.zoom,
+                };
+                self.resize_text(event_loop, by)?;
+            }
+            "home" => self.go_home(event_loop)?,
+            "settings" => {
+                self.show(event_loop)?;
+                self.app.open_settings();
+            }
+            "update" => {
+                if self.app.may_update() {
+                    self.update();
+                } else {
+                    // Opening the panel does not close the question.
+                    self.show(event_loop)?;
+                }
+            }
+            "quit" => {
+                if self.app.may_quit() {
+                    event_loop.exit();
+                } else {
+                    self.show(event_loop)?;
+                }
+            }
+            size => {
+                if let Some(at) = place::SIZES.iter().position(|known| known.0 == size) {
+                    self.show(event_loop)?;
+                    self.set_size(event_loop, at)?;
+                }
+            }
+        }
+        if let Some(window) = &self.window {
+            window.set_content_protected(self.app.covered());
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
     fn update(&mut self) {
-        self.app.set_status(match start_update(true) {
-            Ok(()) => "updating. still will reopen".to_string(),
-            Err(err) => format!("update: {err}"),
-        });
+        if self.updating.is_some() {
+            return;
+        }
+        let begin = || -> Result<Child> {
+            let mut script = Command::new(update_script()?);
+            script.arg("--apply").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            // It goes on when this copy quits.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut script, 0);
+            script.spawn().context("start update")
+        };
+        match begin() {
+            Ok(child) => {
+                self.updating = Some(child);
+                self.app.set_status("updating. still will restart".to_string());
+            }
+            Err(err) => self.app.set_status(format!("update: {err}")),
+        }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -567,11 +693,15 @@ impl MenuHost {
     }
 
     fn next_size(&mut self, event_loop: &ActiveEventLoop, by: i32) -> Result<()> {
-        let Some(here) = self.here().filter(|_| self.presence == Presence::Panel) else { return Ok(()) };
         let name = self.app.panel_size()?;
         let count = place::SIZES.len() as i32;
         let next = place::SIZES.iter().position(|size| size.0 == name).map_or(0, |at| (at as i32 + by).rem_euclid(count));
-        let (name, w, h) = place::SIZES[next as usize];
+        self.set_size(event_loop, next as usize)
+    }
+
+    fn set_size(&mut self, event_loop: &ActiveEventLoop, at: usize) -> Result<()> {
+        let Some(here) = self.here().filter(|_| self.presence == Presence::Panel) else { return Ok(()) };
+        let (name, w, h) = place::SIZES[at];
         let grown = place::growth(self.own(), self.zoom);
         self.resize_panel(event_loop, here, ((f64::from(w) * grown) as i32, (f64::from(h) * grown) as i32))?;
         self.app.keep_setting("panel-size", name)
@@ -649,7 +779,8 @@ impl MenuHost {
         if self.presence == Presence::Tucked {
             self.app.tuck();
         }
-        self.app.in_panel(self.presence == Presence::Panel);
+        // Away, it is the panel that opens next.
+        self.app.in_panel(self.presence != Presence::Window);
         self.app.look(self.presence != Presence::Tucked)?;
         self.zoom = self.app.zoom()?;
         match self.presence {
@@ -826,6 +957,17 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             Ok(false) => {}
             Err(err) => return self.stop(event_loop, err),
         }
+        if let Some(Ok(Some(_))) = self.updating.as_mut().map(Child::try_wait) {
+            // A good update ends this copy, so one that came back failed.
+            self.updating = None;
+            self.app.set_status("update failed. nothing changed".to_string());
+            if let Err(err) = self.refresh_menu() {
+                return self.stop(event_loop, err);
+            }
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
         if self.moved.is_some_and(|moved| moved.elapsed() > SETTLED)
             && let Err(err) = self.save_place()
         {
@@ -850,31 +992,12 @@ impl ApplicationHandler<UserEvent> for MenuHost {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let result = match event {
             UserEvent::Menu(event) => {
-                if self.quit_id.as_ref() == Some(&event.id) {
-                    if self.app.may_quit() {
-                        event_loop.exit();
-                        Ok(())
-                    } else {
-                        self.show(event_loop)
-                    }
-                } else if self.expand_id.as_ref() == Some(&event.id) {
-                    self.expand(event_loop)
-                } else if self.home_id.as_ref() == Some(&event.id) {
-                    self.go_home(event_loop)
-                } else if self.settings_id.as_ref() == Some(&event.id) {
-                    self.show(event_loop).map(|()| self.app.open_settings())
-                } else if self.update_id.as_ref() == Some(&event.id) {
-                    if self.app.may_update() {
-                        self.update();
-                        Ok(())
-                    } else {
-                        // Opening the panel does not close the question.
-                        self.show(event_loop)
-                    }
-                } else {
-                    Ok(())
-                }
+                let done = self.choose(event_loop, event.id.0.as_str());
+                // macOS flips a check mark by itself, so set them all again.
+                done.and_then(|()| self.refresh_menu())
             }
+            // The pointer is on the icon, so the menu may open next.
+            UserEvent::Tray(TrayIconEvent::Enter { .. }) => self.refresh_menu(),
             UserEvent::Tray(TrayIconEvent::Click {
                 button: TrayButton::Left,
                 button_state: MouseButtonState::Up,

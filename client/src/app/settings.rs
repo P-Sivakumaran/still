@@ -138,9 +138,55 @@ impl App {
                 let kept = self.setting(if self.panel { "panel-top" } else { "window-top" })?;
                 ("keep on top", yes(kept.map_or(self.panel, |kept| kept == "yes")), "above other windows")
             }
-            Row::Home => ("put it back", String::new(), "the first place and size"),
-            Row::Update => ("update still", String::new(), "builds it again, then reopens"),
+            Row::Home => ("reset position", String::new(), "and size"),
+            Row::Update => ("update still", String::new(), "rebuilds still, then restarts it"),
         })
+    }
+
+    /// The first line of the icon's menu, and whether a click on it helps.
+    pub fn menu_status(&self) -> (String, bool) {
+        let are = |word: &str| Net::ALL.into_iter().filter(|net| self.account(*net) == word).map(Net::name).collect::<Vec<_>>();
+        let offline = are("offline");
+        if are("not linked").len() == Net::ALL.len() {
+            ("Link an account".to_string(), true)
+        } else if !offline.is_empty() {
+            (format!("Reconnect {}", offline.join(", ")), true)
+        } else if !are("connecting").is_empty() {
+            ("Connecting...".to_string(), false)
+        } else if !are("unlinking").is_empty() {
+            ("Unlinking...".to_string(), false)
+        } else {
+            ("Connected".to_string(), false)
+        }
+    }
+
+    /// Does what `menu_status` offers. Returns whether there is something to see.
+    pub fn fix_status(&mut self) -> bool {
+        let none = Net::ALL.into_iter().all(|net| self.account(net) == "not linked");
+        if none {
+            self.settings = None;
+            self.open_settings_at(Row::Account(Net::WhatsApp));
+        } else {
+            self.connect();
+        }
+        none
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.links.iter().any(|link| link.live)
+    }
+
+    /// Starts a message to someone new, from anywhere. A draft stays with its chat.
+    pub fn new_message(&mut self) {
+        if !self.can_write() || self.linking.is_some() || self.history_pin.is_some() || self.beginning.is_some() || self.recording.is_some() {
+            return;
+        }
+        self.close_photo();
+        self.stop_writing();
+        self.unpick();
+        (self.settings, self.help, self.typing, self.pane) = (None, false, false, Pane::List);
+        self.rest();
+        self.beginning = Some(Beginning::Pick);
     }
 
     /// Text size steps from normal. The panel and the window each have their own.
@@ -173,6 +219,7 @@ impl App {
 
     /// Shows the settings, unless something else is waiting for an answer.
     pub fn open_settings(&mut self) {
+        self.settings = None;
         self.open_settings_at(Row::Theme);
     }
 
@@ -243,9 +290,11 @@ impl App {
         if !self.loses_words() {
             return true;
         }
+        self.settings = None;
         self.open_settings_at(Row::Update);
-        if let Some(settings) = &mut self.settings {
-            (settings.at, settings.sure) = (Row::Update, true);
+        match &mut self.settings {
+            Some(settings) => settings.sure = true,
+            None => self.status = "finish this first, then update".to_string(),
         }
         false
     }
@@ -386,7 +435,7 @@ impl App {
             Row::Erase(Net::Messenger) => "Delete the saved Messenger messages from this Mac? Your account keeps its own. Linking again brings back only some.",
             Row::EraseChat => "Delete this chat from this Mac? There is no undo. Your phone and the other person keep theirs.",
             Row::Seen => "This erases who has seen your messages, and when.",
-            Row::Update => "still restarts, and unsent words are lost.",
+            Row::Update => "still will restart. Unsent messages will be lost.",
             Row::Account(Net::WhatsApp) => "This logs still out of WhatsApp. Linking again needs your phone. Saved messages stay on this Mac.",
             Row::Account(_) => "This deletes the login here, but Meta keeps it open until you log it out: Settings, Accounts Center, Password and security, Where you're logged in. Saved messages stay.",
             _ => "",

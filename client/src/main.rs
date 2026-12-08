@@ -55,7 +55,7 @@ fn run() -> Result<ExitCode> {
     if args.update {
         #[cfg(target_os = "macos")]
         {
-            still_chat::app_window::start_update(false)?;
+            still_chat::app_window::start_update()?;
             return Ok(ExitCode::SUCCESS);
         }
         #[cfg(not(target_os = "macos"))]

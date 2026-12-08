@@ -49,7 +49,7 @@ if [ "${1:-}" = "--apply" ]; then
   if apply >>"$log" 2>&1; then
     exit 0
   fi
-  osascript -e 'display notification "The build failed. See Library/Logs/still-update.log" with title "still"' || true
+  osascript -e 'display notification "Update failed. You still have the old version." with title "still"' || true
   exit 1
 fi
 

@@ -586,7 +586,7 @@ impl App {
             return true;
         }
         self.quitting = true;
-        self.status = "unsent words will be lost. Quit again to leave".to_string();
+        self.status = "unsent messages will be lost. Quit again to leave".to_string();
         false
     }
 
@@ -871,7 +871,7 @@ impl App {
     }
 
     /// The eye. The panel and the window each remember their own choice.
-    fn blink(&mut self) -> Result<()> {
+    pub fn blink(&mut self) -> Result<()> {
         let hide = !self.covered();
         self.hides[usize::from(self.panel)] = hide;
         self.store.set(if self.panel { "hide-panel" } else { "hide-window" }, if hide { "yes" } else { "no" })?;
@@ -3227,7 +3227,7 @@ impl App {
                 ("cmd enter", if self.panel { "open the window" } else { "back to the panel" }),
                 ("drag", "top line, or cmd drag"),
                 ("cmd 1 to 9", "move, like a number pad"),
-                ("cmd 0", "put it back"),
+                ("cmd 0", "reset size and position"),
                 ("cmd t", "keep on top"),
                 ("cmd + -", "text size"),
             ];
@@ -5205,5 +5205,29 @@ mod tests {
             }
             assert!(app.store.settings().unwrap().iter().all(|(name, _)| !name.ends_with(old)));
         }
+    }
+
+    #[test]
+    fn icon_menu_says_what_is_true() {
+        let (mut app, _asks, _note) = linked();
+        assert!(app.can_write());
+        press(&mut app, &[Key::Enter, Key::Enter]);
+        letters(&mut app, "half");
+        press(&mut app, &[Key::Esc, Key::Char('.')]);
+        // An unsent message asks first, even with a chat's options open.
+        assert!(!app.may_update());
+        assert!(screen(&mut app, 40, 20).contains("y update"));
+        app.new_message();
+        assert!(app.settings.is_none() && app.beginning.is_some() && app.drafts.len() == 1);
+        app.beginning = None;
+        for link in &mut app.links {
+            (link.live, link.unlinked) = (false, true);
+        }
+        assert_eq!(app.menu_status(), ("Link an account".to_string(), true));
+        assert!(app.fix_status() && app.settings.is_some());
+        app.links[0].unlinked = false;
+        assert_eq!(app.menu_status(), ("Connecting...".to_string(), false));
+        app.links[0].live = true;
+        assert_eq!(app.menu_status(), ("Connected".to_string(), false));
     }
 }
