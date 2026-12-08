@@ -1,0 +1,51 @@
+[package]
+name = "still-chat"
+version = "0.1.0"
+edition = "2024"
+description = "A pixel chat app for WhatsApp, Instagram, and Messenger"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/P-Sivakumaran/still"
+publish = false
+autobins = false
+
+[[bin]]
+name = "still"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+ar-reshaper = "1.5.0"
+base64 = "0.22"
+crossterm = "0.29.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "gif", "jpeg", "webp"] }
+qrcode = { version = "0.15.0", default-features = false }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
+ratatui-image = { version = "12.0.0", default-features = false }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+unicode-bidi = "0.3.18"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+unifont = "1.1.0"
+webpki-roots = "1.0.12"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+softbuffer = "0.4"
+tray-icon = { version = "0.28", default-features = false }
+winit = "0.30"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# SQLCipher on Apple's CommonCrypto. Elsewhere it would need OpenSSL.
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSImage", "NSResponder", "NSScreen"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFString", "CFAttributedString", "CFDictionary", "CFCGTypes"] }
+# Color emoji for the pixel window.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTFontDescriptor", "CTLine", "CTStringAttributes"] }
+
+[dev-dependencies]
+rcgen = "0.14.11"

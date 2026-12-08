@@ -1,0 +1,25 @@
+{
+  "next_batch": "s72595_4483_1934",
+  "rooms": {
+    "join": {
+      "!room:local": {
+        "timeline": {
+          "events": [
+            {
+              "type": "m.room.message",
+              "event_id": "$syncphoto",
+              "sender": "@a:local",
+              "origin_server_ts": 1,
+              "content": {
+                "msgtype": "m.image",
+                "body": "from-sync.jpg",
+                "url": "mxc://example.org/FHyPlCeYUSFFxlgbQYZmoEoe",
+                "info": {"mimetype": "image/jpeg", "w": 864, "h": 1536, "size": 422018}
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

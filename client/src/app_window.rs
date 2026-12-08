@@ -1,0 +1,953 @@
+//! The chat app in a resizable pixel window. It paints only when something changed.
+
+use crate::app::{App, Wish};
+use crate::glyphs::{self, CELL_H, CELL_W};
+use crate::input::{Key, Mods};
+use crate::place::Place;
+use crate::shelf::{self, MenuKey, Presence, ShelfEvent, PANEL_COLS, PANEL_ROWS};
+use crate::shelf_host::{self, named_winit};
+use anyhow::{bail, Context, Result};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use tray_icon::{MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
+use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::window::{UserAttentionType, Window, WindowId, WindowLevel};
+
+/// A place is saved once the hand has stopped, not for every step of a drag.
+const SETTLED: Duration = Duration::from_millis(400);
+
+struct Host {
+    app: App,
+    window: Option<Arc<Window>>,
+    surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
+    /// Screen pixels per font pixel.
+    scale: u32,
+    mods: Mods,
+    cursor: (u16, u16),
+    wheel: f64,
+    badge: i64,
+    failed: Option<anyhow::Error>,
+}
+
+/// Rebuilds this checkout into `~/Applications/Still.app` and reopens it.
+pub fn start_update(detach: bool) -> Result<()> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().context("the checkout has no parent")?;
+    let script = root.join("scripts/update-app.sh");
+    if !script.is_file() {
+        bail!("update script is not in {}", script.display());
+    }
+    let mut cmd = Command::new(script);
+    if detach {
+        cmd.arg("--detach");
+    }
+    cmd.stdin(std::process::Stdio::null());
+    if detach {
+        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    }
+    let status = cmd.status().context("start update")?;
+    if status.success() {
+        Ok(())
+    } else {
+        bail!("update failed");
+    }
+}
+
+pub fn run(app: App) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    shelf_host::install_icon();
+    let event_loop = EventLoop::new()?;
+    let mut host = Host {
+        app,
+        window: None,
+        surface: None,
+        scale: 1,
+        mods: Mods::default(),
+        cursor: (0, 0),
+        wheel: 0.0,
+        badge: 0,
+        failed: None,
+    };
+    event_loop.run_app(&mut host)?;
+    host.failed.map_or(Ok(()), Err)
+}
+
+impl Host {
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let attributes = Window::default_attributes()
+            .with_title("still")
+            .with_inner_size(LogicalSize::new(120 * CELL_W, 42 * CELL_H))
+            .with_min_inner_size(LogicalSize::new(40 * CELL_W, 12 * CELL_H));
+        let window = Arc::new(event_loop.create_window(attributes)?);
+        #[cfg(target_os = "macos")]
+        crate::shelf_host::set_dock(true);
+        self.scale = window.scale_factor().round().max(1.0) as u32;
+        let failed = |err| anyhow::anyhow!("window surface: {err}");
+        let context = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(failed)?;
+        self.surface = Some(softbuffer::Surface::new(&context, Arc::clone(&window)).map_err(failed)?);
+        // Accents, and languages typed with an input method, arrive as finished text.
+        window.set_ime_allowed(true);
+        window.set_content_protected(self.app.covered());
+        window.focus_window();
+        window.request_redraw();
+        self.window = Some(window);
+        Ok(())
+    }
+
+    fn paint(&mut self) -> Result<()> {
+        paint(&mut self.app, self.window.as_ref(), self.surface.as_mut(), self.scale)
+    }
+
+    /// Returns true when the window should close.
+    fn handle(&mut self, event: WindowEvent) -> Result<bool> {
+        match event {
+            WindowEvent::CloseRequested => return Ok(true),
+            WindowEvent::RedrawRequested => {
+                self.paint()?;
+                return Ok(false);
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                let state = mods.state();
+                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key() };
+                return Ok(false);
+            }
+            WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
+                let cell = |at: f64, size: u32| (at.max(0.0) / f64::from(size * self.scale)) as u16;
+                self.cursor = (cell(x, CELL_W), cell(y, CELL_H));
+                if self.app.hover(Some(self.cursor)) {
+                    self.redraw();
+                }
+                return Ok(false);
+            }
+            WindowEvent::CursorLeft { .. } => drop(self.app.hover(None)),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.scale = scale_factor.round().max(1.0) as u32,
+            WindowEvent::Resized(_) => {}
+            WindowEvent::Focused(focused) => self.app.look(focused)?,
+            WindowEvent::Ime(Ime::Commit(text)) => self.app.paste(&text),
+            WindowEvent::DroppedFile(path) => self.app.drop_file(&path),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.repeat && event.logical_key == WinitKey::Named(NamedKey::Enter) {
+                    return Ok(false);
+                }
+                let Some(key) = named_winit(&event.logical_key) else { return Ok(false) };
+                match key {
+                    Key::Char('=' | '+') if self.mods.logo => self.scale = (self.scale + 1).min(8),
+                    Key::Char('-') if self.mods.logo => self.scale = (self.scale - 1).max(1),
+                    _ => {
+                        let leave = self.app.key(key, self.mods)?;
+                        if let Some(window) = &self.window {
+                            window.set_content_protected(self.app.covered());
+                        }
+                        self.redraw();
+                        return Ok(leave);
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                self.app.click(self.cursor.0, self.cursor.1)?;
+                if let Some(window) = &self.window {
+                    window.set_content_protected(self.app.covered());
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // One step per two text lines of trackpad travel, because the app moves several lines a step.
+                self.wheel += match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
+                    MouseScrollDelta::PixelDelta(by) => by.y / f64::from(2 * CELL_H * self.scale),
+                };
+                while self.wheel.abs() >= 1.0 {
+                    self.app.wheel(self.wheel > 0.0, self.cursor.0, self.cursor.1)?;
+                    self.wheel -= self.wheel.signum();
+                }
+            }
+            _ => return Ok(false),
+        }
+        self.redraw();
+        Ok(false)
+    }
+
+    fn redraw(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn stop(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
+        self.failed = Some(err);
+        event_loop.exit();
+    }
+}
+
+impl ApplicationHandler for Host {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none()
+            && let Err(err) = self.open(event_loop).context("open the window")
+        {
+            self.stop(event_loop, err);
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + self.app.pace()));
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + self.app.pace()));
+        match self.app.tick() {
+            Ok(true) => self.redraw(),
+            Ok(false) => {}
+            Err(err) => self.stop(event_loop, err),
+        }
+        if self.app.nudged()
+            && let Some(window) = &self.window
+        {
+            // One bounce in the Dock. No banner, so macOS keeps no copy of who wrote.
+            window.request_user_attention(Some(UserAttentionType::Informational));
+        }
+        #[cfg(target_os = "macos")]
+        if self.badge != self.app.badge() {
+            self.badge = self.app.badge();
+            crate::shelf_host::set_badge(self.badge);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match self.handle(event) {
+            Ok(true) => event_loop.exit(),
+            Ok(false) => {}
+            Err(err) => self.stop(event_loop, err),
+        }
+    }
+}
+
+/// Draws the app into a window, as many cells as fit. Photos use the screen's own pixels.
+fn paint(
+    app: &mut App,
+    window: Option<&Arc<Window>>,
+    surface: Option<&mut softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
+    scale: u32,
+) -> Result<()> {
+    let (Some(window), Some(surface)) = (window, surface) else { return Ok(()) };
+    let size = window.inner_size();
+    let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return Ok(()) };
+    let cells = |pixels: u32, cell: u32| (pixels / (cell * scale)).clamp(1, 1000) as u16;
+    let sharp = app.sharp() && scale > 1;
+    let draw = if sharp { glyphs::cells } else { glyphs::snapshot };
+    let image = draw(app, cells(size.width, CELL_W), cells(size.height, CELL_H))?;
+    let failed = |err| anyhow::anyhow!("window surface: {err}");
+    surface.resize(width, height).map_err(failed)?;
+    let mut buffer = surface.buffer_mut().map_err(failed)?;
+    let wide = size.width as usize;
+    let ratatui::style::Color::Rgb(r, g, b) = app.theme().ink else { unreachable!("themes are rgb") };
+    buffer.fill(u32::from_be_bytes([0, r, g, b]));
+    let each = scale as usize;
+    for (y, row) in image.as_raw().chunks_exact(image.width() as usize * 3).enumerate() {
+        let start = y * each * wide;
+        let line = &mut buffer[start..start + wide];
+        for (spot, pixel) in line.chunks_exact_mut(each).zip(row.chunks_exact(3)) {
+            spot.fill(u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2]));
+        }
+        for copy in 1..each {
+            buffer.copy_within(start..start + wide, start + copy * wide);
+        }
+    }
+    if sharp {
+        glyphs::photos(app, scale, &mut |x, y, [r, g, b]| {
+            buffer[y as usize * wide + x as usize] = u32::from_be_bytes([0, r, g, b]);
+        });
+    }
+    buffer.present().map_err(failed)
+}
+
+enum UserEvent {
+    Tray(TrayIconEvent),
+    Menu(MenuEvent),
+}
+
+struct MenuHost {
+    app: App,
+    presence: Presence,
+    opened_at: Option<Instant>,
+    window: Option<Arc<Window>>,
+    surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
+    scale: u32,
+    mods: Mods,
+    cursor: (u16, u16),
+    wheel: f64,
+    badge: i64,
+    failed: Option<anyhow::Error>,
+    tray: Option<TrayIcon>,
+    quit_id: Option<tray_icon::menu::MenuId>,
+    update_id: Option<tray_icon::menu::MenuId>,
+    expand_id: Option<tray_icon::menu::MenuId>,
+    home_id: Option<tray_icon::menu::MenuId>,
+    settings_id: Option<tray_icon::menu::MenuId>,
+    anchor: Option<tray_icon::Rect>,
+    defer_outside: bool,
+    /// The panel was moved, so it stays where it is and open until it is put away.
+    loose: bool,
+    /// A drag of the panel has begun. Its first move makes it loose.
+    dragged: bool,
+    /// The last press on the top line, for a double click.
+    gripped: Option<Instant>,
+    /// When a person last moved or resized it, until that is saved.
+    moved: Option<Instant>,
+    /// When this window was made. macOS moves and sizes a new one by itself.
+    spawned: Instant,
+    /// Added to the screen's own scale.
+    zoom: i32,
+}
+
+pub fn run_menu(app: App) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    shelf_host::install_icon();
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+    let event_loop = builder.build().map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+    let proxy = event_loop.create_proxy();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.send_event(UserEvent::Tray(event));
+    }));
+    let proxy = event_loop.create_proxy();
+    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+        let _ = proxy.send_event(UserEvent::Menu(event));
+    })));
+    let mut app = app;
+    app.look(false)?;
+    let loose = app.setting("panel-loose")?.as_deref() == Some("yes");
+    let zoom = app.setting("zoom")?.and_then(|zoom| zoom.parse().ok()).unwrap_or(0).clamp(-7, 7);
+    let mut host = MenuHost {
+        app,
+        loose,
+        zoom,
+        spawned: Instant::now(),
+        dragged: false,
+        gripped: None,
+        moved: None,
+        expand_id: None,
+        home_id: None,
+        settings_id: None,
+        presence: Presence::Tucked,
+        opened_at: None,
+        window: None,
+        surface: None,
+        scale: 1,
+        mods: Mods::default(),
+        cursor: (0, 0),
+        wheel: 0.0,
+        badge: 0,
+        failed: None,
+        tray: None,
+        quit_id: None,
+        update_id: None,
+        anchor: None,
+        defer_outside: true,
+    };
+    event_loop.run_app(&mut host)?;
+    host.failed.map_or(Ok(()), Err)
+}
+
+impl MenuHost {
+    fn stop(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
+        self.failed = Some(err);
+        event_loop.exit();
+    }
+
+    fn tray(&mut self) -> Result<TrayIcon> {
+        let menu = Menu::new();
+        let expand = MenuItem::new("Open window, or back to the panel", true, None);
+        let home = MenuItem::new("Put back where it was", true, None);
+        self.expand_id = Some(expand.id().clone());
+        self.home_id = Some(home.id().clone());
+        menu.append(&expand).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        menu.append(&home).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        let settings = MenuItem::new("Settings", true, None);
+        self.settings_id = Some(settings.id().clone());
+        menu.append(&settings).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        let update = MenuItem::new("Update still", true, None);
+        let quit = MenuItem::new("Quit still", true, None);
+        self.update_id = Some(update.id().clone());
+        self.quit_id = Some(quit.id().clone());
+        menu.append(&update).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        menu.append(&quit).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        let mut builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("still")
+            .with_menu_on_left_click(false);
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.with_icon_templated(shelf_host::mark_icon(true)?);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder = builder.with_icon(shelf_host::mark_icon(false)?);
+        }
+        builder.build().map_err(|err| anyhow::anyhow!("menu bar: {err}"))
+    }
+
+    /// The name this face's settings start with.
+    fn face(&self) -> &'static str {
+        if self.presence == Presence::Window { "window" } else { "panel" }
+    }
+
+    fn saved(&self) -> Result<Option<Place>> {
+        Ok(self.app.setting(&format!("{}-place", self.face()))?.as_deref().and_then(Place::parse))
+    }
+
+    /// Where it is now. The size is without a title bar.
+    fn here(&self) -> Option<Place> {
+        let window = self.window.as_ref().filter(|window| window.fullscreen().is_none())?;
+        let at = window.outer_position().ok()?.to_logical::<i32>(window.scale_factor());
+        let size = window.inner_size().to_logical::<i32>(window.scale_factor());
+        Some(Place { x: at.x, y: at.y, w: size.width, h: size.height })
+    }
+
+    fn save_place(&mut self) -> Result<()> {
+        if self.moved.take().is_some()
+            && let Some(place) = self.here()
+        {
+            self.app.keep_setting(&format!("{}-place", self.face()), &place.to_string())?;
+            self.app.keep_setting("panel-loose", if self.loose { "yes" } else { "no" })?;
+        }
+        Ok(())
+    }
+
+    /// Moves between the panel and the window. The chat and the words being written stay.
+    fn expand(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        self.save_place()?;
+        self.presence = shelf::advance(self.presence, ShelfEvent::Expand, 0);
+        self.apply(event_loop)
+    }
+
+    /// Forgets where it was put, and its size.
+    fn go_home(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        self.moved = None;
+        self.app.keep_setting(&format!("{}-place", self.face()), "")?;
+        if self.presence != Presence::Window {
+            self.loose = false;
+            self.app.keep_setting("panel-loose", "no")?;
+        }
+        if self.presence == Presence::Tucked { Ok(()) } else { self.apply(event_loop) }
+    }
+
+    fn go_to_spot(&mut self, event_loop: &ActiveEventLoop, spot: u32) {
+        let Some(here) = self.here() else { return };
+        let Some(window) = &self.window else { return };
+        let outer = window.outer_size().to_logical::<i32>(window.scale_factor());
+        let whole = Place { w: outer.width, h: outer.height, ..here };
+        let Some(screen) = whole.screen(&shelf_host::screens(event_loop)) else { return };
+        let to = whole.at_spot(spot, screen);
+        window.set_outer_position(LogicalPosition::new(to.x, to.y));
+        self.loose |= self.presence == Presence::Panel;
+        self.moved = Some(Instant::now());
+    }
+
+    fn on_top(&self) -> Result<bool> {
+        let kept = self.app.setting(&format!("{}-top", self.face()))?;
+        Ok(kept.map_or(self.presence == Presence::Panel, |kept| kept == "yes"))
+    }
+
+    /// A panel under the icon is always on top. One that was moved has a choice, like the window.
+    fn set_level(&self) -> Result<()> {
+        if let Some(window) = &self.window {
+            let top = self.on_top()? || (self.presence == Presence::Panel && !self.loose);
+            window.set_window_level(if top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
+        }
+        Ok(())
+    }
+
+    fn set_scale(&mut self) {
+        if let Some(window) = &self.window {
+            self.scale = (window.scale_factor().round() as i32 + self.zoom).clamp(1, 8) as u32;
+        }
+    }
+
+    /// Opens the panel if nothing is open.
+    fn show(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        if self.presence == Presence::Tucked {
+            self.presence = Presence::Panel;
+            self.opened_at = Some(Instant::now());
+            self.apply(event_loop)?;
+        }
+        if let Some(window) = &self.window {
+            window.focus_window();
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    fn update(&mut self) {
+        self.app.set_status(match start_update(true) {
+            Ok(()) => "updating. still will reopen".to_string(),
+            Err(err) => format!("update: {err}"),
+        });
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Does what the settings screen asked of the window.
+    fn grant(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        match self.app.wish() {
+            Some(Wish::Size(by)) => self.resize_text(by),
+            Some(Wish::Top) => self.flip_top(),
+            Some(Wish::Home) => self.go_home(event_loop),
+            Some(Wish::Update) => {
+                self.update();
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn flip_top(&mut self) -> Result<()> {
+        if self.presence == Presence::Panel && !self.loose {
+            self.app.set_status("move the panel first".to_string());
+            return Ok(());
+        }
+        let top = !self.on_top()?;
+        self.app.keep_setting(&format!("{}-top", self.face()), if top { "yes" } else { "no" })?;
+        self.app.set_status(if top { "stays on top" } else { "can be covered" }.to_string());
+        self.set_level()
+    }
+
+    fn resize_text(&mut self, by: i32) -> Result<()> {
+        let own = self.window.as_ref().map_or(1, |window| window.scale_factor().round() as i32);
+        self.zoom = (own + self.zoom + by).clamp(1, 8) - own;
+        self.app.keep_setting("zoom", &self.zoom.to_string())?;
+        self.set_scale();
+        Ok(())
+    }
+
+    /// Command keys that move or size the window. Returns whether `key` was one.
+    fn place_key(&mut self, event_loop: &ActiveEventLoop, key: Key) -> Result<bool> {
+        if !self.mods.logo || self.mods.ctrl || self.mods.alt {
+            return Ok(false);
+        }
+        match key {
+            Key::Enter => self.expand(event_loop)?,
+            Key::Char('0') => self.go_home(event_loop)?,
+            Key::Char(spot @ '1'..='9') => self.go_to_spot(event_loop, spot as u32 - '0' as u32),
+            Key::Char('t') => self.flip_top()?,
+            Key::Char('=' | '+') => self.resize_text(1)?,
+            Key::Char('-') => self.resize_text(-1)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// A press that moves the panel, not the chat. Returns whether it was one.
+    fn grab(&mut self, event_loop: &ActiveEventLoop) -> Result<bool> {
+        let top = self.presence == Presence::Panel && self.app.grip(self.cursor.0, self.cursor.1);
+        if !top && !self.mods.logo {
+            return Ok(false);
+        }
+        let again = self.gripped.take().is_some_and(|last| last.elapsed() < Duration::from_millis(shelf::DOUBLE_CLICK_MS));
+        if top && again {
+            self.expand(event_loop)?;
+            return Ok(true);
+        }
+        if top {
+            self.gripped = Some(Instant::now());
+        }
+        self.dragged = true;
+        if let Some(window) = &self.window {
+            // The system moves the window. Nothing is drawn again.
+            let _ = window.drag_window();
+        }
+        Ok(true)
+    }
+
+    fn apply(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        (self.dragged, self.gripped, self.moved) = (false, None, None);
+        // With the panel away, a new message is not read.
+        if self.presence == Presence::Tucked {
+            self.app.tuck();
+        }
+        self.app.in_panel(self.presence == Presence::Panel);
+        self.app.look(self.presence != Presence::Tucked)?;
+        match self.presence {
+            Presence::Tucked => {
+                self.window = None;
+                self.surface = None;
+                self.defer_outside = true;
+                #[cfg(target_os = "macos")]
+                shelf_host::set_dock(false);
+                Ok(())
+            }
+            Presence::Panel => self.open_panel(event_loop),
+            Presence::Window => self.open_promoted(event_loop),
+        }
+    }
+
+    fn open_panel(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        // Before the panel is there, because losing the Dock icon also loses the focus.
+        #[cfg(target_os = "macos")]
+        shelf_host::set_dock(false);
+        let size = LogicalSize::new(u32::from(PANEL_COLS) * CELL_W, u32::from(PANEL_ROWS) * CELL_H);
+        self.spawn(event_loop, size, false)?;
+        self.set_scale();
+        if let Some(window) = &self.window {
+            window.set_ime_allowed(true);
+            if let Some(rect) = self.anchor.or_else(|| self.tray.as_ref()?.rect()).filter(|_| !self.loose) {
+                let (_, monitor_w, _) = shelf_host::display_metrics(event_loop);
+                let PhysicalSize { width, height } = window.inner_size();
+                let (x, y) = shelf_host::place_under_icon(rect, width, height, monitor_w);
+                window.set_outer_position(PhysicalPosition::new(x, y));
+            }
+            window.focus_window();
+        }
+        self.paint()
+    }
+
+    fn paint(&mut self) -> Result<()> {
+        paint(&mut self.app, self.window.as_ref(), self.surface.as_mut(), self.scale)
+    }
+
+    fn open_promoted(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        self.spawn(event_loop, LogicalSize::new(120 * CELL_W, 42 * CELL_H), true)?;
+        self.set_scale();
+        if let Some(window) = &self.window {
+            window.set_ime_allowed(true);
+            window.focus_window();
+        }
+        #[cfg(target_os = "macos")]
+        shelf_host::set_dock(true);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    fn spawn(&mut self, event_loop: &ActiveEventLoop, size: LogicalSize<u32>, promoted: bool) -> Result<()> {
+        self.window = None;
+        self.surface = None;
+        let mut attrs = Window::default_attributes()
+            .with_title("still")
+            .with_inner_size(size)
+            .with_min_inner_size(if promoted { LogicalSize::new(40 * CELL_W, 12 * CELL_H) } else { LogicalSize::new(30 * CELL_W, 10 * CELL_H) })
+            .with_decorations(promoted)
+            .with_visible(true);
+        let saved = self.saved()?.map(|place| place.reachable(&shelf_host::screens(event_loop)));
+        let at = saved.filter(|_| promoted || self.loose).map(|place| LogicalPosition::new(place.x, place.y));
+        if let Some(place) = saved {
+            attrs = attrs.with_inner_size(LogicalSize::new(place.w, place.h));
+        }
+        if let Some(at) = at {
+            attrs = attrs.with_position(at);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_skip_taskbar(!promoted);
+        }
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?);
+        if let Some(at) = at {
+            // Again, because the first one does not count the title bar.
+            window.set_outer_position(at);
+        }
+        let failed = |err| anyhow::anyhow!("menu bar: {err}");
+        let context = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(failed)?;
+        let surface = softbuffer::Surface::new(&context, Arc::clone(&window)).map_err(failed)?;
+        // Asks macOS to leave it out of screenshots and shared screens.
+        window.set_content_protected(self.app.covered());
+        self.defer_outside = true;
+        self.surface = Some(surface);
+        self.window = Some(window);
+        self.spawned = Instant::now();
+        self.set_level()
+    }
+
+    fn dismiss(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        self.save_place()?;
+        let event = if self.presence == Presence::Window { ShelfEvent::Close } else { ShelfEvent::Escape };
+        self.presence = shelf::advance(self.presence, event, 0);
+        self.apply(event_loop)
+    }
+
+    fn on_click(&mut self, event_loop: &ActiveEventLoop, rect: tray_icon::Rect) -> Result<()> {
+        self.anchor = Some(rect);
+        let since = self.opened_at.map(|opened| opened.elapsed().as_millis() as u64).unwrap_or(0);
+        let previous = self.presence;
+        let next = shelf::advance(previous, ShelfEvent::Click, since);
+        if next == previous {
+            return Ok(());
+        }
+        if next == Presence::Panel {
+            self.opened_at = Some(Instant::now());
+        }
+        self.save_place()?;
+        self.presence = next;
+        self.apply(event_loop)
+    }
+
+    /// Returns true when the process should leave.
+    fn on_key(&mut self, event_loop: &ActiveEventLoop, key: Key) -> Result<bool> {
+        if self.place_key(event_loop, key)? {
+            return Ok(false);
+        }
+        match shelf::menu_key(key, self.mods) {
+            MenuKey::Quit if self.mods.logo => return Ok(self.app.may_quit()),
+            MenuKey::Dismiss if matches!(key, Key::Char('w')) && self.mods.logo => {
+                self.dismiss(event_loop)?;
+                return Ok(false);
+            }
+            MenuKey::Dismiss if matches!(key, Key::Esc) => {
+                if self.app.menu_esc()? {
+                    self.dismiss(event_loop)?;
+                }
+                return Ok(false);
+            }
+            MenuKey::Quit | MenuKey::Dismiss | MenuKey::Pass => {}
+        }
+        let leave = self.app.key(key, self.mods)?;
+        self.grant(event_loop)?;
+        if let Some(window) = &self.window {
+            window.set_content_protected(self.app.covered());
+        }
+        Ok(leave)
+    }
+}
+
+impl ApplicationHandler<UserEvent> for MenuHost {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + self.app.pace()));
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        if cause == StartCause::Init && self.tray.is_none() {
+            match self.tray() {
+                Ok(icon) => {
+                    self.tray = Some(icon);
+                    #[cfg(target_os = "macos")]
+                    shelf_host::wake_run_loop();
+                }
+                Err(err) => return self.stop(event_loop, err),
+            }
+        }
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            return;
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + self.app.pace()));
+        match self.app.tick() {
+            Ok(true) => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            Ok(false) => {}
+            Err(err) => return self.stop(event_loop, err),
+        }
+        if self.moved.is_some_and(|moved| moved.elapsed() > SETTLED)
+            && let Err(err) = self.save_place()
+        {
+            return self.stop(event_loop, err);
+        }
+        if self.app.nudged()
+            && let Some(window) = &self.window
+        {
+            window.request_user_attention(Some(UserAttentionType::Informational));
+        }
+        #[cfg(target_os = "macos")]
+        if self.badge != self.app.badge() {
+            self.badge = self.app.badge();
+            shelf_host::set_badge(self.badge);
+            // There is no Dock icon while the panel is away, so the count is here too.
+            if let Some(tray) = &self.tray {
+                tray.set_title(Some(if self.badge > 0 { self.badge.to_string() } else { String::new() }));
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let result = match event {
+            UserEvent::Menu(event) => {
+                if self.quit_id.as_ref() == Some(&event.id) {
+                    if self.app.may_quit() {
+                        event_loop.exit();
+                        Ok(())
+                    } else {
+                        self.show(event_loop)
+                    }
+                } else if self.expand_id.as_ref() == Some(&event.id) {
+                    self.expand(event_loop)
+                } else if self.home_id.as_ref() == Some(&event.id) {
+                    self.go_home(event_loop)
+                } else if self.settings_id.as_ref() == Some(&event.id) {
+                    self.show(event_loop).map(|()| self.app.open_settings())
+                } else if self.update_id.as_ref() == Some(&event.id) {
+                    if self.app.may_update() {
+                        self.update();
+                        Ok(())
+                    } else {
+                        // Opening the panel does not close the question.
+                        self.show(event_loop)
+                    }
+                } else {
+                    Ok(())
+                }
+            }
+            UserEvent::Tray(TrayIconEvent::Click {
+                button: TrayButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            })
+            | UserEvent::Tray(TrayIconEvent::DoubleClick {
+                button: TrayButton::Left,
+                rect,
+                ..
+            }) => self.on_click(event_loop, rect),
+            UserEvent::Tray(_) => Ok(()),
+        };
+        if let Err(err) = result {
+            self.stop(event_loop, err);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // The panel's last events can come after the window that replaced it.
+        if self.window.as_ref().is_none_or(|window| window.id() != id) {
+            return;
+        }
+        let paint_again = !matches!(event, WindowEvent::RedrawRequested);
+        let result = match event {
+            WindowEvent::CloseRequested => self.dismiss(event_loop).map(|()| false),
+            WindowEvent::RedrawRequested => {
+                self.paint().map(|()| false)
+            }
+            WindowEvent::Focused(true) => {
+                self.defer_outside = false;
+                self.app.look(true).map(|()| false)
+            }
+            WindowEvent::Moved(_) => {
+                if self.dragged || (self.presence == Presence::Window && self.spawned.elapsed() > SETTLED) {
+                    if self.presence == Presence::Panel && !self.loose {
+                        self.loose = true;
+                        if let Err(err) = self.set_level() {
+                            self.stop(event_loop, err);
+                        }
+                    }
+                    self.gripped = None;
+                    self.moved = Some(Instant::now());
+                }
+                return;
+            }
+            WindowEvent::Resized(_) => {
+                if self.spawned.elapsed() > SETTLED {
+                    self.moved = Some(Instant::now());
+                }
+                Ok(false)
+            }
+            // A new panel that loses the focus lost it to macOS, not to a click outside.
+            WindowEvent::Focused(false) if self.presence == Presence::Panel && self.spawned.elapsed() < SETTLED => {
+                if let Some(window) = &self.window {
+                    window.focus_window();
+                }
+                Ok(false)
+            }
+            WindowEvent::Focused(false) if !self.defer_outside && self.presence == Presence::Panel && !self.loose => {
+                if let Err(err) = self.save_place() {
+                    return self.stop(event_loop, err);
+                }
+                self.presence = shelf::advance(self.presence, ShelfEvent::Outside, 0);
+                self.apply(event_loop).map(|()| false)
+            }
+            WindowEvent::Focused(false) if !self.defer_outside => {
+                self.app.hover(None);
+                self.app.look(false).map(|()| false)
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                let state = mods.state();
+                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key() };
+                Ok(false)
+            }
+            WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
+                let cell = |at: f64, size: u32| (at.max(0.0) / f64::from(size * self.scale)) as u16;
+                self.cursor = (cell(x, CELL_W), cell(y, CELL_H));
+                if !self.app.hover(Some(self.cursor)) {
+                    return;
+                }
+                Ok(false)
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.app.hover(None);
+                Ok(false)
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.set_scale();
+                Ok(false)
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                self.app.paste(&text);
+                Ok(false)
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.app.drop_file(&path);
+                Ok(false)
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.repeat && event.logical_key == WinitKey::Named(NamedKey::Enter) {
+                    return;
+                }
+                let Some(key) = named_winit(&event.logical_key) else { return };
+                match self.on_key(event_loop, key) {
+                    Ok(true) => {
+                        event_loop.exit();
+                        return;
+                    }
+                    Ok(false) => Ok(false),
+                    Err(err) => Err(err),
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                let clicked = match self.grab(event_loop) {
+                    Ok(false) => self.app.click(self.cursor.0, self.cursor.1),
+                    grabbed => grabbed.map(drop),
+                };
+                let clicked = clicked.and_then(|()| if self.app.wants_resize() { self.expand(event_loop) } else { self.grant(event_loop) });
+                if let Some(window) = &self.window {
+                    window.set_content_protected(self.app.covered());
+                }
+                clicked.map(|()| false)
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.wheel += match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
+                    MouseScrollDelta::PixelDelta(by) => by.y / f64::from(2 * CELL_H * self.scale),
+                };
+                let mut result = Ok(false);
+                while self.wheel.abs() >= 1.0 {
+                    if let Err(err) = self.app.wheel(self.wheel > 0.0, self.cursor.0, self.cursor.1) {
+                        result = Err(err);
+                        break;
+                    }
+                    self.wheel -= self.wheel.signum();
+                }
+                result
+            }
+            _ => Ok(false),
+        };
+        if let Err(err) = result {
+            self.stop(event_loop, err);
+            return;
+        }
+        if paint_again
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+    }
+}

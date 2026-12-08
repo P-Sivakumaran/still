@@ -1,0 +1,17 @@
+; Sandbox for each bridge. Everything not listed is denied, including
+; starting programs, listening for connections, and reading the home folder.
+(version 1)
+(deny default)
+(allow process-exec (literal (param "EXE")))
+(allow file-read* (literal (param "EXE")))
+(allow file-read* file-write* (subpath (param "DIR")))
+(allow file-read-metadata)
+(allow file-read*
+  (literal "/") (literal "/dev/null") (literal "/dev/urandom")
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes")
+  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")
+  (literal "/private/etc/services") (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
+(allow sysctl-read)
+(allow mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:443"))
+(allow system-socket)

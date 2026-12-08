@@ -1,0 +1,34 @@
+[
+  {
+    "type": "com.beeper.room_features",
+    "event_id": "$features",
+    "room_id": "!room:local",
+    "state_key": "whatsapp",
+    "sender": "@whatsappbot:local",
+    "origin_server_ts": 1,
+    "content": {
+      "id": "whatsapp",
+      "reply": 2,
+      "reaction": 1,
+      "location_message": -2,
+      "file": {
+        "m.image": {"mime_types": {"image/jpeg": 2}, "caption": 2},
+        "org.matrix.msc3245.voice": {"mime_types": {"audio/ogg": -2}}
+      }
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$photo",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 2,
+    "content": {
+      "msgtype": "m.image",
+      "body": "sunset on the roof",
+      "filename": "IMG_1.jpg",
+      "url": "mxc://local/photo",
+      "info": {"mimetype": "image/jpeg", "w": 800, "h": 600, "size": 1200}
+    }
+  }
+]

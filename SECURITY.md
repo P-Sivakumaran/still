@@ -1,0 +1,73 @@
+# Security and privacy
+
+still runs on your Mac and connects straight to WhatsApp, Instagram, and Messenger. This page says what it stores, what it sends, and what it can't protect.
+
+No outside audit has been done.
+
+## Report a problem
+
+Use [private vulnerability reporting](https://github.com/P-Sivakumaran/still/security/advisories/new). Please don't open a public issue, and don't include real messages or logins.
+
+## What leaves your Mac
+
+- **Messages, when you press Enter.** Reactions go when you choose one. Unsending asks first. A failed message is never retried by itself, because it may have arrived.
+- **Delivery receipts.** WhatsApp tells people when a message reaches you (two grey ticks), but only after still has saved it.
+- **Media requests.** Photos, GIFs, and stickers under 8 MB load when they're on screen, so the network can see when you view them. Videos, voice notes, and files load when you open them.
+- **No read receipts, typing, or presence.** The code for sending them isn't in the bridges, and a build check enforces that. Instagram and Facebook may still show you as active while still is connected.
+
+Photos you send as JPEG or PNG are re-encoded without location, time, or camera details. Other files go as they are.
+
+## What stays on your Mac
+
+- **Messages** are in an SQLCipher database. Each network's login is in its own encrypted file. The keys are random and live in the macOS Keychain.
+- **Who has seen your messages** is kept as one line per person per chat. You can turn it off in settings, which also erases it.
+- **Pins, mutes, archives, and unread marks** are local. The network isn't told.
+- **Drafts and unsent messages** are only in memory, and go when still quits.
+- **Viewed media** is only in memory. Sound is the exception: it plays from a private temporary file that is removed afterwards.
+- **Saved files** go to Downloads, outside still's encryption.
+
+Deleted and expired messages are removed from the database while still is open, or the next time it opens. You can delete one chat, or everything from an unlinked network, from this Mac. After you delete one chat, its media keys stay in the encrypted login file until the messages expire or you unlink.
+
+View-once photos and videos are never shown or stored.
+
+## How the bridges are contained
+
+Each network has its own process in a macOS sandbox. It can use its own folder, look up names, and connect out on port 443. It can't read your home folder, start programs, or listen for connections. The app talks to it over a private pipe. Nothing listens on a port.
+
+Videos are decoded by ffmpeg in a sandbox with no network and no access to your files. Sound plays through ffplay, which isn't sandboxed.
+
+Names, messages, and errors lose terminal control characters before they're shown. Message logging is off.
+
+## On screen
+
+The menu-bar panel covers message text until you point at it. The eye button changes that, and the window has its own setting. Names, times, and unread counts stay visible. While messages are covered, still asks macOS to keep the window out of screenshots, but some apps can ignore that.
+
+There are no notification banners, because macOS stores their text outside still's encryption.
+
+## Instagram and Messenger
+
+- **The login is a copy of your browser session.** Anyone who gets those cookies is logged in as you, on all of Instagram or Facebook. still clears the clipboard after reading them, but a clipboard history app may keep a copy.
+- **still looks like a Chrome browser to Meta.** If Meta refuses the connection, still stops instead of retrying.
+- **Meta can read chats that aren't end-to-end encrypted.** That includes ordinary Instagram messages and many Messenger groups.
+- **Linking Messenger adds a device to your account.** Your contacts may be told. Encrypted chats are never sent as plain text.
+- **Your Messenger PIN opens old encrypted chats.** still sends it once and doesn't save it. Meta allows a limited number of wrong tries.
+- **Previews may download when a message arrives,** only from Meta's own servers.
+- **Message requests stay on your phone** until you accept them there.
+- **Instagram messages unsent while still is closed** stay in still, because Instagram doesn't list them later.
+
+## What still can't protect you from
+
+- **Malware running as you.** It can read the screen or ask the Keychain for the keys.
+- **A compromised bridge or dependency.** Versions are pinned, but a bad one could send messages as you.
+- **The networks.** They see who you talk to and when, and they can ban accounts that use unofficial apps.
+- **Meta AI.** Meta reads what you write to it.
+- **Pictures from strangers.** They're decoded in the main app, in Rust, with size limits, but outside a sandbox.
+
+The sandbox uses Apple's `sandbox-exec`, which is deprecated. If Apple removes it, the bridges won't start.
+
+## If you lose your Mac
+
+Log still out from your phone:
+
+- **WhatsApp:** Settings, Linked devices, still, Log out.
+- **Instagram and Facebook:** Settings, Accounts Center, Password and security, Where you're logged in.

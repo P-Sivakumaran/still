@@ -1,0 +1,5 @@
+client/target/
+*.db
+.DS_Store
+.unlazy/
+*.db.thumbs/

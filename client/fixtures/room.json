@@ -1,0 +1,316 @@
+[
+  {
+    "type": "m.room.message",
+    "event_id": "$hello",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 1,
+    "content": {"msgtype": "m.text", "body": "hello"}
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$photo",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 2,
+    "content": {
+      "msgtype": "m.image",
+      "body": "sunset on the roof",
+      "filename": "IMG_1.jpg",
+      "url": "mxc://local/photo",
+      "info": {"mimetype": "image/jpeg", "w": 800, "h": 600, "size": 12000}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$album2",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 3,
+    "content": {
+      "msgtype": "m.image",
+      "body": "beach.jpg",
+      "filename": "beach.jpg",
+      "url": "mxc://local/beach",
+      "info": {"mimetype": "image/jpeg", "w": 640, "h": 480, "size": 8000}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$album3",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 4,
+    "content": {
+      "msgtype": "m.image",
+      "body": "pier.jpg",
+      "url": "mxc://local/pier",
+      "info": {"mimetype": "image/jpeg", "w": 640, "h": 480, "size": 7000}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$video",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 5,
+    "content": {
+      "msgtype": "m.video",
+      "body": "clip.mp4",
+      "filename": "clip.mp4",
+      "url": "mxc://local/clip",
+      "info": {
+        "duration": 15000,
+        "mimetype": "video/mp4",
+        "w": 640,
+        "h": 360,
+        "size": 90000,
+        "thumbnail_url": "mxc://local/poster"
+      }
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$voice",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 6,
+    "content": {
+      "msgtype": "m.audio",
+      "body": "Voice message",
+      "url": "mxc://local/voice",
+      "info": {"duration": 3200, "mimetype": "audio/ogg", "size": 8000},
+      "org.matrix.msc3245.voice": {},
+      "org.matrix.msc1767.audio": {"duration": 3200, "waveform": [1, 2, 3]},
+      "com.beeper.view_limited": {"type": "count", "count": 1}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$song",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 7,
+    "content": {
+      "msgtype": "m.audio",
+      "body": "song.mp3",
+      "filename": "song.mp3",
+      "url": "mxc://local/song",
+      "info": {"duration": 180000, "mimetype": "audio/mpeg", "size": 2000000}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$pdf",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 8,
+    "content": {
+      "msgtype": "m.file",
+      "body": "the notes",
+      "filename": "notes.pdf",
+      "url": "mxc://local/pdf",
+      "info": {"mimetype": "application/pdf", "size": 4096}
+    }
+  },
+  {
+    "type": "m.sticker",
+    "event_id": "$stk",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 9,
+    "content": {
+      "body": "cat",
+      "info": {"mimetype": "image/webp", "w": 256, "h": 256},
+      "file": {"url": "mxc://local/sticker", "v": "v2", "iv": "aaaaaaaaaaaaaaaaaaaaaa"}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$gif",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 10,
+    "content": {
+      "msgtype": "m.image",
+      "body": "party.gif",
+      "url": "mxc://local/party",
+      "info": {"mimetype": "image/gif", "is_animated": true, "w": 100, "h": 100}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$tgif",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 11,
+    "content": {
+      "msgtype": "m.video",
+      "body": "loop.mp4",
+      "filename": "loop.mp4",
+      "url": "mxc://local/loop",
+      "info": {"duration": 2000, "mimetype": "video/mp4"},
+      "fi.mau.telegram.gif": {}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$gal",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 12,
+    "content": {
+      "msgtype": "dm.filament.gallery",
+      "body": "trip",
+      "filename": "trip",
+      "items": [
+        {"msgtype": "m.image", "body": "a.jpg", "url": "mxc://local/a", "info": {"mimetype": "image/jpeg"}},
+        {"msgtype": "m.image", "body": "b.jpg", "filename": "b.jpg", "url": "mxc://local/b", "info": {"mimetype": "image/jpeg"}}
+      ]
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$loc",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 13,
+    "content": {"msgtype": "m.location", "body": "Cafe Rio", "geo_uri": "geo:-33.86,151.21"}
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$link",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 14,
+    "content": {
+      "msgtype": "m.text",
+      "body": "see https://example.com/a",
+      "com.beeper.linkpreviews": [{
+        "matched_url": "https://example.com/a",
+        "og:title": "Example",
+        "og:description": "A page",
+        "og:site_name": "Example Site"
+      }]
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$nolink",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 15,
+    "content": {
+      "msgtype": "m.text",
+      "body": "nothing to preview",
+      "com.beeper.linkpreviews": [{
+        "matched_url": "https://evil.example/secret",
+        "og:title": "Should Not Show"
+      }]
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$reply",
+    "room_id": "!room:local",
+    "sender": "@b:local",
+    "origin_server_ts": 16,
+    "content": {
+      "msgtype": "m.text",
+      "body": "nice",
+      "m.relates_to": {"rel_type": "m.in_reply_to", "event_id": "$photo"}
+    }
+  },
+  {
+    "type": "m.reaction",
+    "event_id": "$react",
+    "room_id": "!room:local",
+    "sender": "@b:local",
+    "origin_server_ts": 17,
+    "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$photo", "key": "+1"}}
+  },
+  {
+    "type": "m.reaction",
+    "event_id": "$reactdup",
+    "room_id": "!room:local",
+    "sender": "@b:local",
+    "origin_server_ts": 18,
+    "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$photo", "key": "+1"}}
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$editphoto",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 19,
+    "content": {
+      "msgtype": "m.text",
+      "body": " * sunset, later",
+      "m.new_content": {
+        "msgtype": "m.image",
+        "body": "sunset, later",
+        "filename": "IMG_1.jpg",
+        "url": "mxc://local/photo",
+        "info": {"mimetype": "image/jpeg", "w": 800, "h": 600, "size": 12000}
+      },
+      "m.relates_to": {"rel_type": "m.replace", "event_id": "$photo"}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$editreply",
+    "room_id": "!room:local",
+    "sender": "@b:local",
+    "origin_server_ts": 20,
+    "content": {
+      "msgtype": "m.text",
+      "body": " * nice photo",
+      "m.new_content": {"msgtype": "m.text", "body": "nice photo"},
+      "m.relates_to": {"rel_type": "m.replace", "event_id": "$reply"}
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$secret",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 21,
+    "content": {"msgtype": "m.notice", "body": "secret plan"}
+  },
+  {
+    "type": "m.room.redaction",
+    "event_id": "$redact",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 22,
+    "redacts": "$secret",
+    "content": {"reason": "Message disappeared"}
+  },
+  {
+    "type": "org.matrix.msc3381.poll.start",
+    "event_id": "$poll",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 23,
+    "content": {
+      "org.matrix.msc3381.poll.start": {
+        "question": {"m.text": "Tea or coffee?"},
+        "kind": "org.matrix.msc3381.poll.disclosed",
+        "max_selections": 1,
+        "answers": []
+      }
+    }
+  },
+  {
+    "type": "m.room.message",
+    "event_id": "$vanish",
+    "room_id": "!room:local",
+    "sender": "@a:local",
+    "origin_server_ts": 24,
+    "content": {
+      "msgtype": "m.text",
+      "body": "vanish",
+      "com.beeper.disappearing_timer": {"type": "after_send", "timer": 60000}
+    }
+  }
+]

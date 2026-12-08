@@ -1,0 +1,14 @@
+; Sandbox for ffmpeg while it turns a stranger's video into plain frames.
+; The video is already open on its input. It can open no file of the person's,
+; write nothing but its output pipe, start no other program, and has no network.
+(version 1)
+(deny default)
+(allow process-exec (literal (param "EXE")))
+(allow file-read* (literal (param "EXE")))
+(allow file-read-metadata)
+(allow file-read*
+  (literal "/") (literal "/dev/null") (literal "/dev/urandom")
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes")
+  (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/lib")
+  (subpath "/usr/local/Cellar") (subpath "/usr/local/opt") (subpath "/usr/local/lib"))
+(allow sysctl-read)
