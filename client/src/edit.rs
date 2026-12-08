@@ -110,7 +110,14 @@ impl Editor {
         let (range, run) = match self.selection() {
             Some(range) => (range, Run::Over),
             None => {
-                let to = self.target(step);
+                let to = match step {
+                    // The cursor stops before the last letter of a wrapped line. Deleting does not.
+                    Step::LineEnd(width) => {
+                        let rows = rows(&self.text, width);
+                        rows[row_of(&rows, self.at)].end
+                    }
+                    _ => self.target(step),
+                };
                 (to.min(self.at)..to.max(self.at), Run::Erasing)
             }
         };
@@ -404,5 +411,9 @@ mod tests {
         wrapped.go(Step::Down(6), false);
         wrapped.go(Step::LineStart(6), true);
         assert_eq!(wrapped.selected(), Some("beta"));
+        let mut long = editor("abcdefghij");
+        long.put(0, false);
+        long.erase(Step::LineEnd(6));
+        assert_eq!(long.as_str(), "ghij", "all of the line goes");
     }
 }

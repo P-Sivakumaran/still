@@ -40,6 +40,8 @@ const PIC_ROWS: u32 = 15;
 const MOST_HITS: usize = 50;
 /// Messages WhatsApp is told about at once. The newest stands for the older ones.
 const MOST_TOLD: usize = 200;
+/// How long WhatsApp has to confirm that before it is told again.
+const TOLD: Duration = Duration::from_secs(90);
 const EMOJI: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 /// The shortest thread pane with room to write.
 const WRITE_H: u16 = 12;
@@ -240,6 +242,14 @@ pub struct Placed {
     pub play: bool,
 }
 
+/// A chat that was read here, until WhatsApp has heard.
+struct Untold {
+    read: Value,
+    /// When it was last handed over, and how often.
+    asked: Option<Instant>,
+    tries: u8,
+}
+
 /// What the chat loads without a click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Loads {
@@ -352,8 +362,9 @@ pub struct App {
     readers: Readers,
     /// Whether WhatsApp is told what was read here. Off until the person says so.
     tells: bool,
-    /// What was read and not told yet, because WhatsApp is not live.
-    untold: Vec<Value>,
+    /// What was read here and WhatsApp has not confirmed.
+    untold: Vec<Untold>,
+    told: u64,
     /// Whether to show that someone saw a message.
     shows_seen: bool,
     /// The only chat a search looks in.
@@ -405,6 +416,8 @@ pub struct App {
     fetching: HashSet<String>,
     /// Downloads whose message changed on the way. Their bytes are dropped and asked for again.
     outdated: HashSet<String>,
+    /// The part of `fetching` whose bytes are here.
+    decoding: HashSet<String>,
     decoded: (mpsc::Sender<Decoded>, mpsc::Receiver<Decoded>),
     /// The media on screen, covered or not.
     shown: Vec<String>,
@@ -487,6 +500,7 @@ impl App {
             readers: Readers::default(),
             tells: false,
             untold: Vec::new(),
+            told: 0,
             shows_seen: true,
             within: None,
             only: None,
@@ -518,6 +532,7 @@ impl App {
             wanted: HashSet::new(),
             fetching: HashSet::new(),
             outdated: HashSet::new(),
+            decoding: HashSet::new(),
             decoded: mpsc::channel(),
             shown: Vec::new(),
             moving: false,
@@ -680,6 +695,11 @@ impl App {
                 let from = if net == Net::WhatsApp { String::new() } else { format!("{} ", net.name()) };
                 self.status = format!("{from}{}", printable(&text));
             }
+            Note::Read(n, done) => {
+                if done {
+                    self.untold.retain(|untold| untold.read["n"] != n);
+                }
+            }
             Note::Photo(id, photo) => {
                 if self.viewing.as_ref() == Some(&id) {
                     self.full = Some(photo);
@@ -687,6 +707,13 @@ impl App {
             }
             Note::File(id, file) => {
                 if let Some((_, arrival)) = self.saving.take_if(|(wanted, _)| *wanted == id) {
+                    if self.fetching.contains(&id) && !self.decoding.contains(&id) {
+                        // The chat was loading it too.
+                        match &file {
+                            Ok(bytes) => self.decode(id.clone(), bytes.clone()),
+                            Err(_) => drop(self.fetching.remove(&id)),
+                        }
+                    }
                     self.status = match (arrival, file) {
                         (Arrival::Play { video: true }, Ok(bytes)) => self.roll(id, &bytes),
                         (Arrival::Play { .. }, Ok(bytes)) => {
@@ -802,7 +829,8 @@ impl App {
     }
 
     /// Decodes away from the screen, so a big photo does not hold up typing.
-    fn decode(&self, id: String, bytes: Vec<u8>) {
+    fn decode(&mut self, id: String, bytes: Vec<u8>) {
+        self.decoding.insert(id.clone());
         let ground = self.ground();
         let moves = self.items.iter().any(|item| item.event_id == id && matches!(item.kind, Kind::Gif | Kind::Sticker | Kind::Video));
         let done = self.decoded.0.clone();
@@ -859,6 +887,11 @@ impl App {
                 break;
             }
             let Some(item) = self.items.iter().find(|item| item.event_id == *id) else { continue };
+            // One video at a time, so a photo someone opens does not wait for three.
+            let film = |id: &String| self.items.iter().any(|item| item.event_id == *id && item.kind == Kind::Video);
+            if item.kind == Kind::Video && self.fetching.iter().any(film) {
+                continue;
+            }
             if !(self.comes(item) || self.wanted.contains(id)) || self.media.contains_key(id) || self.fetching.contains(id) {
                 continue;
             }
@@ -927,7 +960,9 @@ impl App {
     }
 
     fn download(&mut self, id: String, arrival: Arrival, offline: &str) {
-        if self.ask(&id, Ask::File(id.clone())) {
+        // One that is already on its way is not asked for twice.
+        let coming = self.fetching.contains(&id) && !self.decoding.contains(&id);
+        if coming || self.ask(&id, Ask::File(id.clone())) {
             self.saving = Some((id, arrival));
             self.status = "downloading".to_string();
         } else {
@@ -1209,12 +1244,17 @@ impl App {
             }
         }
         if self.links[Net::WhatsApp as usize].live {
-            for read in std::mem::take(&mut self.untold) {
-                self.ask("!wa/", Ask::Read(read));
+            self.untold.retain(|untold| untold.tries < 10 || untold.asked.is_some_and(|asked| asked.elapsed() < TOLD));
+            for at in 0..self.untold.len() {
+                let untold = &self.untold[at];
+                if untold.asked.is_none_or(|asked| asked.elapsed() >= TOLD) && self.ask("!wa/", Ask::Read(untold.read.clone())) {
+                    (self.untold[at].asked, self.untold[at].tries) = (Some(Instant::now()), self.untold[at].tries + 1);
+                }
             }
         }
         while let Ok((id, reel)) = self.decoded.1.try_recv() {
             self.fetching.remove(&id);
+            self.decoding.remove(&id);
             self.settle_media(id, reel);
             changed = true;
         }
@@ -1505,7 +1545,7 @@ impl App {
         self.viewing.is_some()
     }
 
-    /// A chat counts as read here when its newest line is in front of the person. WhatsApp is not told.
+    /// A chat counts as read here when its newest line is in front of the person. WhatsApp is told only when the person turned that on.
     fn seen(&mut self) -> Result<()> {
         if self.pane != Pane::Thread || self.up > 0 || !self.looking || self.settings.is_some() || self.linking.is_some() {
             return Ok(());
@@ -1523,7 +1563,8 @@ impl App {
             if self.tells && Net::WhatsApp.owns(&chat.room_id) {
                 let new = self.items.iter().rev().filter(|item| !item.mine).take((chat.unread as usize).min(MOST_TOLD));
                 let messages: Vec<Value> = new.map(|item| json!({"id": item.event_id, "sender": item.sender})).collect();
-                self.untold.push(json!({"chat": chat.room_id, "messages": messages}));
+                self.told += 1;
+                self.untold.push(Untold { read: json!({"n": self.told, "chat": chat.room_id, "messages": messages}), asked: None, tries: 0 });
             }
             chat.unread = 0;
             self.store.mark_seen(&chat.room_id)?;
@@ -1593,6 +1634,10 @@ impl App {
             return;
         }
         let text: String = text.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(|line| printable(&line.replace('\t', " "))).collect::<Vec<_>>().join("\n");
+        // A copied picture has no text, and must not delete what is selected.
+        if text.is_empty() {
+            return;
+        }
         if let Some(compose) = &mut self.compose {
             compose.text.insert(&text);
         } else if self.typing {
@@ -1649,7 +1694,12 @@ impl App {
             Key::PageUp | Key::Up => return self.scroll(WHEEL),
             Key::PageDown | Key::Down => return self.scroll(-WHEEL),
             Key::Space => compose.text.type_in(" "),
-            Key::Char(c) => compose.text.type_in(&printable(c.encode_utf8(&mut [0; 4]))),
+            Key::Char(c) => {
+                let letter = printable(c.encode_utf8(&mut [0; 4]));
+                if !letter.is_empty() {
+                    compose.text.type_in(&letter);
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -1713,7 +1763,8 @@ impl App {
     }
 
     /// Where in the text a cell of the writing lines is. Above or below them is one line further.
-    fn spot(&self, x: u16, y: u16) -> Option<usize> {
+    /// A selection takes all of a line, where the cursor alone stops before its last letter.
+    fn spot(&self, x: u16, y: u16, select: bool) -> Option<usize> {
         let text = &self.compose.as_ref()?.text;
         let area = self.sheet.area;
         let rows = edit::rows(text, self.sheet.width);
@@ -1726,13 +1777,13 @@ impl App {
             return Some(row.start + piece.start);
         }
         // Past the end of a wrapped line is before the space it wrapped at.
-        let wrapped = rows.iter().any(|next| next.start == row.end && next.start > row.start);
+        let wrapped = !select && rows.iter().any(|next| next.start == row.end && next.start > row.start);
         Some(if wrapped { row.start + text[row.clone()].grapheme_indices(true).next_back().map_or(0, |(at, _)| at) } else { row.end })
     }
 
     /// A press in the writing lines. Two pick a word, three a paragraph. Shift selects up to here.
     fn press_text(&mut self, x: u16, y: u16, shift: bool) {
-        let Some(at) = self.spot(x, y) else { return };
+        let Some(at) = self.spot(x, y, shift) else { return };
         let Some(compose) = &mut self.compose else { return };
         let again = self.tapped.filter(|(spot, when, _)| *spot == (x, y) && when.elapsed() < DOUBLE).map_or(0, |(_, _, times)| times % 3);
         self.tapped = Some(((x, y), Instant::now(), again + 1));
@@ -1749,7 +1800,7 @@ impl App {
         if !self.selecting || self.sheet.area.is_empty() {
             return false;
         }
-        if let Some(at) = self.spot(x, y)
+        if let Some(at) = self.spot(x, y, true)
             && let Some(compose) = &mut self.compose
             && compose.text.at() != at
         {
@@ -2157,7 +2208,7 @@ impl App {
                 self.status = files::copy(&item.blurb()).map_or_else(|err| err.to_string(), |()| "copied".to_string());
                 self.unpick();
             }
-            (_, Key::Char('o')) if item.open == OpenGate::OnRequest && matches!(item.kind, Kind::Photo | Kind::Video) => {
+            (_, Key::Char('o')) if item.open == OpenGate::OnRequest && (matches!(item.kind, Kind::Photo | Kind::Video) || self.waits(item)) => {
                 let id = item.event_id.clone();
                 self.unpick();
                 self.open_media(&id);
@@ -2383,7 +2434,7 @@ impl App {
                 }
             }
             Key::Char('o') if self.pane == Pane::Thread => {
-                let opens = |id: &&String| self.items.iter().any(|item| item.event_id == **id && matches!(item.kind, Kind::Photo | Kind::Video));
+                let opens = |id: &&String| self.items.iter().any(|item| item.event_id == **id && (matches!(item.kind, Kind::Photo | Kind::Video) || self.waits(item)));
                 if let Some(id) = self.shown.iter().rev().find(opens).cloned() {
                     self.open_media(&id);
                 }
@@ -4857,6 +4908,10 @@ mod tests {
         let spot = app.placed.iter().find(|placed| placed.event_id == "$wa/1/G" && placed.play).map(|placed| (placed.x + 1, placed.top as u16 + 1)).unwrap();
         app.click(spot.0, spot.1).unwrap();
         assert_eq!(asked(&mut app), ["$wa/1/G"], "only the one that was clicked");
+        app.fetching.insert("$wa/1/F".to_string());
+        app.open_media("$wa/1/F");
+        assert!(asks.try_recv().is_err() && app.saving.is_some(), "already on its way");
+        app.fetching.clear();
         assert!(app.placed.iter().any(|placed| placed.event_id == "$wa/1/P"), "an empty photo can be clicked");
     }
 
@@ -4870,6 +4925,10 @@ mod tests {
         app.paste("see you on friday");
         app.key(Key::Char('a'), cmd).unwrap();
         assert_eq!(chosen(&app), "see you on friday");
+        files::copy("").unwrap();
+        app.key(Key::Char('v'), cmd).unwrap();
+        press(&mut app, &[Key::Char('\u{202e}')]);
+        assert_eq!(chosen(&app), "see you on friday", "a copied picture deletes nothing");
         app.key(Key::Char('c'), cmd).unwrap();
         press(&mut app, &[Key::Char('N'), Key::Char('o')]);
         assert_eq!(text(&app), "No");
@@ -4963,7 +5022,7 @@ mod tests {
 
     #[test]
     fn whatsapp_hears_what_was_read_only_when_told_to() {
-        let (mut app, asks, _note) = linked();
+        let (mut app, asks, note) = linked();
         let room = "!wa/1@s.whatsapp.net";
         let arrive = |app: &mut App, id: &str, sender: &str| {
             let event = json!({"type": "m.room.message", "event_id": id, "room_id": room, "sender": sender, "origin_server_ts": now_ms() + 5000 + id.len() as i64, "content": {"msgtype": "m.text", "body": "hi"}});
@@ -4989,7 +5048,16 @@ mod tests {
         assert!(reads().is_empty());
         app.links[0].live = true;
         app.tick().unwrap();
-        assert_eq!(reads(), [json!({"chat": room, "messages": [{"id": "$wa/1/DD", "sender": "@wa/1"}]})], "it waits for the connection");
+        assert_eq!(reads(), [json!({"n": 1, "chat": room, "messages": [{"id": "$wa/1/DD", "sender": "@wa/1"}]})], "it waits for the connection");
+        note.send(Note::Read(1, false)).unwrap();
+        app.tick().unwrap();
+        assert!(reads().is_empty(), "not again at once");
+        app.untold[0].asked = Instant::now().checked_sub(TOLD);
+        app.tick().unwrap();
+        assert_eq!(reads().len(), 1, "a failure is tried again");
+        note.send(Note::Read(1, true)).unwrap();
+        app.tick().unwrap();
+        assert!(app.untold.is_empty());
         app.look(false).unwrap();
         arrive(&mut app, "$wa/1/EEE", "@wa/1");
         assert!(reads().is_empty(), "nobody was looking");

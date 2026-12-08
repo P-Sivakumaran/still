@@ -39,14 +39,14 @@ func markedElsewhere(evt *events.MarkChatAsRead, r resolver) (pipe.Receipt, bool
 
 // reading is messages from other people that a person saw in one chat.
 type reading struct {
+	N        uint64         `json:"n"`
 	Chat     string         `json:"chat"`
 	Messages []*pipe.Target `json:"messages"`
 }
 
 // parseReading groups the message ids by who wrote them, as WhatsApp wants them.
-func parseReading(line string) (types.JID, map[types.JID][]types.MessageID, bool) {
-	var r reading
-	if json.Unmarshal([]byte(line), &r) != nil || !strings.HasPrefix(r.Chat, "!wa/") {
+func parseReading(r reading) (types.JID, map[types.JID][]types.MessageID, bool) {
+	if !strings.HasPrefix(r.Chat, "!wa/") {
 		return types.EmptyJID, nil, false
 	}
 	chat, err := types.ParseJID(strings.TrimPrefix(r.Chat, "!wa/"))
@@ -71,26 +71,38 @@ func parseReading(line string) (types.JID, map[types.JID][]types.MessageID, bool
 func (b *bridge) tellRead() {
 	hidden := map[types.JID]bool{}
 	for line := range pipe.Reads {
-		if chat, by, ok := parseReading(line); ok && b.client.IsLoggedIn() {
-			b.markRead(chat, by, hidden)
+		var r reading
+		if json.Unmarshal([]byte(line), &r) != nil {
+			continue
 		}
+		// What can never be told counts as done. After a failure still asks again, because
+		// WhatsApp takes the same receipt twice.
+		done := true
+		if chat, by, ok := parseReading(r); ok {
+			done = b.client.IsLoggedIn() && b.markRead(chat, by, hidden)
+		}
+		emit(object{"type": "read", "n": r.N, "done": done})
 	}
 }
 
-// hidden remembers which groups name people by their hidden ids.
-func (b *bridge) markRead(chat types.JID, by map[types.JID][]types.MessageID, hidden map[types.JID]bool) {
+// markRead returns false when it is worth trying again. hidden remembers which
+// groups name people by their hidden ids.
+func (b *bridge) markRead(chat types.JID, by map[types.JID][]types.MessageID, hidden map[types.JID]bool) bool {
 	ctx, cancel := context.WithTimeout(b.ctx, time.Minute)
 	defer cancel()
 	// The library sends blue ticks when it cannot learn whether they are off, so without an answer nothing goes.
 	settings, err := b.client.TryFetchPrivacySettings(ctx, false)
-	if err != nil || (settings.ReadReceipts != types.PrivacySettingAll && settings.ReadReceipts != types.PrivacySettingNone) {
-		return
+	if err != nil {
+		return false
+	}
+	if settings.ReadReceipts != types.PrivacySettingAll && settings.ReadReceipts != types.PrivacySettingNone {
+		return true
 	}
 	dest := b.reactionDestination(ctx, botAddress(chat))
 	if _, known := hidden[chat]; !known && chat.Server == types.GroupServer {
 		group, err := b.client.GetGroupInfo(ctx, chat)
 		if err != nil {
-			return
+			return false
 		}
 		hidden[chat] = group.AddressingMode == types.AddressingModeLID
 	}
@@ -100,6 +112,9 @@ func (b *bridge) markRead(chat types.JID, by map[types.JID][]types.MessageID, hi
 				sender = lid.ToNonAD()
 			}
 		}
-		_ = b.client.MarkRead(ctx, ids, time.Now(), dest, sender)
+		if b.client.MarkRead(ctx, ids, time.Now(), dest, sender) != nil {
+			return false
+		}
 	}
+	return true
 }

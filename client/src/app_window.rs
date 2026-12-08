@@ -340,6 +340,10 @@ struct MenuHost {
     tray: Option<TrayIcon>,
     /// The icon the panel was last put under.
     anchor: Option<Place>,
+    /// When this window lost the focus, until it has it again.
+    lost: Option<Instant>,
+    /// Whether still was in front when the icon was pressed.
+    pressed: Option<bool>,
     /// The icon as it was clicked, when that is not where macOS says it is.
     clicked: Option<Place>,
     /// Where the icon was a moment ago.
@@ -405,6 +409,8 @@ pub fn run_menu(app: App) -> Result<()> {
         anchor: None,
         icon: None,
         clicked: None,
+        lost: None,
+        pressed: None,
         defer_outside: true,
     };
     event_loop.run_app(&mut host)?;
@@ -528,6 +534,10 @@ impl MenuHost {
             self.apply(event_loop)?;
         }
         if let Some(window) = &self.window {
+            // One in the Dock cannot take the focus.
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+            }
             window.focus_window();
             window.request_redraw();
         }
@@ -911,6 +921,7 @@ impl MenuHost {
         self.surface = Some(surface);
         self.window = Some(window);
         self.spawned = Instant::now();
+        self.lost = None;
         self.set_level()
     }
 
@@ -921,12 +932,14 @@ impl MenuHost {
         self.apply(event_loop)
     }
 
-    /// Learns from any click on the icon where it really is.
+    /// Learns from any press on the icon where it really is.
     fn locate(&mut self, event_loop: &ActiveEventLoop, event: &TrayIconEvent) {
-        let (TrayIconEvent::Click { position, rect, .. } | TrayIconEvent::DoubleClick { position, rect, .. }) = event else { return };
+        // Not the release, which can be anywhere.
+        let TrayIconEvent::Click { position, rect, button_state: MouseButtonState::Down, .. } = event else { return };
         let Some(icon) = self.tray.as_ref().and_then(|tray| shelf_host::icon_place(tray, event_loop)) else { return };
         // The event is in pixels of the icon's own screen.
-        let scale = f64::from(rect.size.width) / f64::from(icon.w.max(1));
+        // A Mac's scale is a whole number. The rounded width alone would be a little off.
+        let scale = if cfg!(target_os = "macos") { (f64::from(rect.size.width) / f64::from(icon.w.max(1))).round() } else { shelf_host::display_metrics(event_loop).0 };
         if scale > 0.0 {
             let points = |pixels: f64| (pixels / scale).round() as i32;
             let real = icon.pointed((points(position.x), points(position.y)));
@@ -934,12 +947,21 @@ impl MenuHost {
         }
     }
 
+    fn in_front(&self) -> bool {
+        let away = self.window.as_ref().is_some_and(|window| window.is_minimized() == Some(true));
+        // A moved panel that stays on top is in sight without the focus.
+        let sight = self.presence == Presence::Panel && self.on_top().unwrap_or(true);
+        !away && (sight || shelf::in_front(self.presence, self.lost.map(|lost| lost.elapsed().as_millis() as u64)))
+    }
+
     fn on_click(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let since = self.opened_at.map(|opened| opened.elapsed().as_millis() as u64).unwrap_or(0);
         let previous = self.presence;
-        let next = shelf::advance(previous, ShelfEvent::Click, since);
+        let in_front = self.pressed.take().unwrap_or_else(|| self.in_front());
+        let next = shelf::tap(previous, in_front, since);
         if next == previous {
-            return Ok(());
+            // What is behind others, or in the Dock, comes back.
+            return if next == Presence::Tucked { Ok(()) } else { self.show(event_loop) };
         }
         if next == Presence::Panel {
             self.opened_at = Some(Instant::now());
@@ -1051,6 +1073,10 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             }
             // The pointer is on the icon, so the menu may open next.
             UserEvent::Tray(TrayIconEvent::Enter { .. }) => self.refresh_menu(),
+            UserEvent::Tray(TrayIconEvent::Click { button: TrayButton::Left, button_state: MouseButtonState::Down, .. }) => {
+                self.pressed = Some(self.in_front());
+                Ok(())
+            }
             UserEvent::Tray(TrayIconEvent::Click {
                 button: TrayButton::Left,
                 button_state: MouseButtonState::Up,
@@ -1073,6 +1099,9 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             return;
         }
         let paint_again = !matches!(event, WindowEvent::RedrawRequested);
+        if let WindowEvent::Focused(focused) = event {
+            self.lost = (!focused).then(Instant::now);
+        }
         let result = match event {
             WindowEvent::CloseRequested => self.dismiss(event_loop).map(|()| false),
             WindowEvent::RedrawRequested => {

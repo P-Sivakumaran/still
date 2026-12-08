@@ -86,6 +86,28 @@ pub fn advance(state: Presence, event: ShelfEvent, since_open_ms: u64) -> Presen
     }
 }
 
+/// How long after a press takes the focus still hears of both.
+const PRESS_MS: u64 = 300;
+
+/// Whether still was in front when its icon was pressed. The press itself takes the focus, which
+/// puts the panel away, so a loss a moment ago counts as in front.
+pub fn in_front(state: Presence, lost_ms: Option<u64>) -> bool {
+    lost_ms.map_or(state != Presence::Tucked, |lost| lost < PRESS_MS)
+}
+
+/// A click on the icon opens what is away and puts away what was in front.
+pub fn tap(state: Presence, in_front: bool, since_open_ms: u64) -> Presence {
+    match state {
+        // The press put it away. The release must not bring it back.
+        Presence::Tucked if in_front => Presence::Tucked,
+        // A moved panel behind other windows comes forward.
+        Presence::Panel if !in_front && since_open_ms > DOUBLE_CLICK_MS => Presence::Panel,
+        // Not the end of the double click that opened it.
+        Presence::Window if in_front && since_open_ms > 2 * DOUBLE_CLICK_MS => Presence::Tucked,
+        _ => advance(state, ShelfEvent::Click, since_open_ms),
+    }
+}
+
 pub fn decide(state: &str, event: &str, since_open_ms: u64) -> Result<Presence> {
     Ok(advance(parse_presence(state)?, parse_event(event)?, since_open_ms))
 }
@@ -134,6 +156,23 @@ mod tests {
         assert_eq!(face(false, false, true), Face::Shelf);
         assert_eq!(face(true, false, true), Face::Window);
         assert_eq!(face(true, true, true), Face::Window);
+    }
+
+    #[test]
+    fn a_click_on_the_icon_puts_away_what_was_in_front() {
+        use Presence::*;
+        // The press took the focus, and that closed the panel before the release.
+        assert_eq!(tap(Tucked, in_front(Tucked, Some(80)), 9000), Tucked);
+        // The release came first.
+        assert_eq!(tap(Panel, in_front(Panel, None), 9000), Tucked);
+        // It was closed some time ago, by a click elsewhere or by esc.
+        assert_eq!(tap(Tucked, in_front(Tucked, Some(5000)), 9000), Panel);
+        assert_eq!(tap(Tucked, in_front(Tucked, None), 9000), Panel);
+        assert_eq!(tap(Panel, false, 9000), Panel, "covered, it comes forward");
+        assert_eq!(tap(Panel, true, 200), Window, "a double click");
+        assert_eq!(tap(Window, true, 600), Window, "and its end");
+        assert_eq!(tap(Window, in_front(Window, Some(50)), 9000), Tucked);
+        assert_eq!(tap(Window, in_front(Window, Some(5000)), 9000), Window, "behind others, it comes forward");
     }
 
     #[test]

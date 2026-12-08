@@ -290,6 +290,7 @@ impl App {
         self.pending.retain(|pending| !goes(&pending.room));
         self.compose.take_if(|compose| goes(&compose.room));
         self.begun.take_if(|(_, compose)| goes(&compose.room));
+        self.untold.retain(|untold| !goes(untold.read["chat"].as_str().unwrap_or("")));
         self.end_search();
         self.found = None;
         self.reload()

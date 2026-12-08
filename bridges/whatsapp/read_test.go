@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -40,7 +41,12 @@ func TestReadOnThePhone(t *testing.T) {
 }
 
 func TestReadingNamesOnlyOtherPeople(t *testing.T) {
-	chat, by, ok := parseReading(`{"chat":"!wa/5-6@g.us","messages":[{"id":"$wa/5-6@g.us/A","sender":"@wa/111@s.whatsapp.net"},
+	parse := func(line string) (types.JID, map[types.JID][]types.MessageID, bool) {
+		var r reading
+		_ = json.Unmarshal([]byte(line), &r)
+		return parseReading(r)
+	}
+	chat, by, ok := parse(`{"chat":"!wa/5-6@g.us","messages":[{"id":"$wa/5-6@g.us/A","sender":"@wa/111@s.whatsapp.net"},
 		{"id":"$wa/5-6@g.us/B","sender":"@wa/222@s.whatsapp.net"},{"id":"$wa/5-6@g.us/C","sender":"@wa/111@s.whatsapp.net"},
 		{"id":"$wa/5-6@g.us/D","sender":"@wa/9@s.whatsapp.net","mine":true},null]}`)
 	if ann := by[types.NewJID("111", types.DefaultUserServer)]; !ok || chat.Server != types.GroupServer || len(by) != 2 || len(ann) != 2 || ann[1] != "C" {
@@ -48,7 +54,7 @@ func TestReadingNamesOnlyOtherPeople(t *testing.T) {
 	}
 	for _, bad := range []string{"", "{}", `{"chat":"!wa/111@s.whatsapp.net"}`, `{"chat":"!ig/1","messages":[{"id":"$a/b","sender":"@wa/1@s.whatsapp.net"}]}`,
 		`{"chat":"!wa/status@broadcast","messages":[{"id":"$a/b","sender":"@wa/1@s.whatsapp.net"}]}`} {
-		if _, _, ok := parseReading(bad); ok {
+		if _, _, ok := parse(bad); ok {
 			t.Fatal(bad)
 		}
 	}

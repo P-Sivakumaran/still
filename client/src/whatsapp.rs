@@ -123,6 +123,8 @@ impl Mode {
 
 /// What the bridge is doing, for a person to read.
 pub enum Note {
+    /// What was read, by number, and whether WhatsApp was told.
+    Read(u64, bool),
     Text(String),
     Online(bool),
     /// A photo that was asked for, by event id, or why there is none.
@@ -447,6 +449,7 @@ pub(crate) fn converse(
                 };
                 say(Note::File(message["id"].as_str().unwrap_or("").to_string(), file));
             }
+            "read" => say(Note::Read(message["n"].as_u64().unwrap_or(0), message["done"] == true)),
             "sent" => say(Note::Sent(
                 message["n"].as_u64().unwrap_or(0),
                 message["error"].as_str().map(private::printable),
