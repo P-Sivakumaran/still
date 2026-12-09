@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -136,7 +137,9 @@ func run(mode, dir string) error {
 	case mode == "sync" && login == "":
 		return errUnlinked
 	case mode == "link":
-		emit(object{"type": "login"})
+		// The sign-in window uses the same browser name the bridge sends afterwards, so Facebook
+		// sees one browser, as upstream's own login does.
+		emit(object{"type": "login", "agent": useragent.UserAgent})
 		select {
 		case login = <-pipe.Logins:
 		case <-time.After(15 * time.Minute):
@@ -569,6 +572,15 @@ func (b *bridge) handlePlain(client *messagix.Client, first *table.LSTable, evt 
 
 // handleSecret returns false when the message should come again.
 func (b *bridge) handleSecret(round int, evt any) bool {
+	// Messages are saved whichever connection brought them. Only news about the connection
+	// itself is ignored once a newer one has started.
+	switch evt := evt.(type) {
+	case *events.FBMessage:
+		return b.hold(evt)
+	case *events.Receipt:
+		b.secretReceipt(evt)
+		return true
+	}
 	b.mu.Lock()
 	stale := b.round != round
 	b.mu.Unlock()
@@ -577,10 +589,6 @@ func (b *bridge) handleSecret(round int, evt any) bool {
 	}
 	stop := func(why string) { b.restart(stopped{errors.New(why)}) }
 	switch evt := evt.(type) {
-	case *events.FBMessage:
-		return b.hold(evt)
-	case *events.Receipt:
-		b.secretReceipt(evt)
 	case *events.Connected:
 		// Only now has Messenger accepted the encrypted connection.
 		b.up(&b.secretUp, true)

@@ -581,6 +581,20 @@ func TestOnlyARefusedLinkingMayRegisterLater(t *testing.T) {
 	if on, _ := b.saved.unregistered(b.ctx); on {
 		t.Fatal("unlinking keeps a refusal")
 	}
+	// After a 401 nothing registers again until the person links again. The empty client
+	// panics if anything tries.
+	if err := b.saved.setUnauthorized(b.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := b.device(&messagix.Client{}, me); ready || !errors.Is(err, messagix.ErrICDCUnauthorized) {
+		t.Fatal("a sign-in Facebook did not trust was registered again", ready, err)
+	}
+	if err := b.saved.forgetAll(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := b.saved.unauthorized(b.ctx); on {
+		t.Fatal("unlinking keeps the 401")
+	}
 	// With no refusal kept, a missing key still means linking again.
 	if _, err := b.device(&messagix.Client{}, me); !errors.Is(explain(err), errUnlinked) {
 		t.Fatal(err)

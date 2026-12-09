@@ -407,6 +407,8 @@ pub struct App {
     drawn: (mpsc::Sender<Drawn>, mpsc::Receiver<Drawn>),
     /// The sign-in window.
     signing: Option<(Net, SignIn)>,
+    /// The browser name the bridge asked the sign-in window to use.
+    agent: Option<String>,
     compose: Option<Compose>,
     /// Unsent words, by chat. They are forgotten when still closes.
     drafts: HashMap<String, String>,
@@ -575,6 +577,7 @@ impl App {
             drawing: false,
             drawn: mpsc::channel(),
             signing: None,
+            agent: None,
             compose: None,
             drafts: HashMap::new(),
             sending: HashMap::new(),
@@ -867,7 +870,8 @@ impl App {
                 }
             }
             Note::Code(code) => self.advance_linking(net, Linking::Code(code)),
-            Note::Login => {
+            Note::Login(agent) => {
+                self.agent = agent;
                 if self.linking.as_ref().is_some_and(|linking| linking.net() == Some(net)) {
                     self.sign_in(net);
                 }
@@ -890,7 +894,7 @@ impl App {
 
     /// Opens the network's own sign-in page. Without a screen for it, the login is copied by hand.
     fn sign_in(&mut self, net: Net) {
-        self.linking = Some(match SignIn::open(net) {
+        self.linking = Some(match SignIn::open(net, self.agent.as_deref()) {
             Ok(window) => {
                 self.signing = Some((net, window));
                 Linking::Browser(net, true)
@@ -5133,10 +5137,10 @@ mod tests {
         assert!(matches!(app.linking, Some(Linking::Login(Net::Messenger, _))));
         // A Mac that cannot open the window goes straight to the steps.
         app.linking = Some(Linking::Wait(Net::Instagram));
-        app.hear(Net::Instagram, Note::Login);
+        app.hear(Net::Instagram, Note::Login(None));
         assert!(matches!(app.linking, Some(Linking::Login(Net::Instagram, _))));
         app.linking = None;
-        app.hear(Net::Instagram, Note::Login);
+        app.hear(Net::Instagram, Note::Login(None));
         assert!(app.linking.is_none(), "no window opens for someone who left");
     }
 
