@@ -37,7 +37,8 @@ func openSaved(ctx context.Context, db *sql.DB) (saved, error) {
 		CREATE INDEX IF NOT EXISTS messages_base ON messages (base);
 		CREATE TABLE IF NOT EXISTS held (n INTEGER PRIMARY KEY, room INTEGER NOT NULL, since INTEGER NOT NULL, event TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS history (one INTEGER PRIMARY KEY CHECK (one = 1), device TEXT NOT NULL);
-		CREATE TABLE IF NOT EXISTS history_read (room INTEGER PRIMARY KEY);`)
+		CREATE TABLE IF NOT EXISTS history_read (room INTEGER PRIMARY KEY);
+		CREATE TABLE IF NOT EXISTS unregistered (one INTEGER PRIMARY KEY CHECK (one = 1));`)
 	s := saved{db}
 	if err == nil {
 		err = s.forgetExpired(ctx)
@@ -221,7 +222,21 @@ func (s saved) forgetExpired(ctx context.Context) error {
 }
 
 func (s saved) forgetAll(ctx context.Context) error {
-	return s.do(ctx, "DELETE FROM login; DELETE FROM chats; DELETE FROM moved; DELETE FROM names; DELETE FROM messages; DELETE FROM held; DELETE FROM history; DELETE FROM history_read;")
+	return s.do(ctx, "DELETE FROM login; DELETE FROM chats; DELETE FROM moved; DELETE FROM names; DELETE FROM messages; DELETE FROM held; DELETE FROM history; DELETE FROM history_read; DELETE FROM unregistered;")
+}
+
+// unregistered is true when linking finished but Messenger refused this Mac for encrypted chats,
+// so a later sync may still register it.
+func (s saved) unregistered(ctx context.Context) (bool, error) {
+	var one int
+	return s.one(ctx, []any{&one}, "SELECT one FROM unregistered")
+}
+
+func (s saved) setUnregistered(ctx context.Context, on bool) error {
+	if on {
+		return s.do(ctx, "INSERT OR IGNORE INTO unregistered VALUES (1)")
+	}
+	return s.do(ctx, "DELETE FROM unregistered")
 }
 
 // historyDevice is the backup member enrolled for this Mac. It is not a PIN.

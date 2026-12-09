@@ -393,7 +393,7 @@ func TestSendSaysOnlyWhatWasAsked(t *testing.T) {
 func TestDeviceIsRegisteredOnlyWhileLinking(t *testing.T) {
 	b := testBridge(t)
 	// A nil client panics or fails if anything tries to register with it.
-	if err := b.device(&messagix.Client{}, me); !errors.Is(explain(err), errUnlinked) {
+	if _, err := b.device(&messagix.Client{}, me); !errors.Is(explain(err), errUnlinked) {
 		t.Fatal("a missing key has to be linked again", err)
 	}
 	device := b.container.NewDevice()
@@ -403,7 +403,7 @@ func TestDeviceIsRegisteredOnlyWhileLinking(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.linking = true
-	if err := b.device(&messagix.Client{}, me); err != nil {
+	if ready, err := b.device(&messagix.Client{}, me); err != nil || !ready {
 		t.Fatal("a key that exists was registered again", err)
 	}
 	if !errors.Is(explain(httpclient.ErrTokenInvalidatedRedirect), errUnlinked) || explain(context.DeadlineExceeded) != nil || explain(nil) != nil {
@@ -517,10 +517,72 @@ func TestSharedThingsAreShown(t *testing.T) {
 }
 
 func TestARefusedRegistrationSaysWhy(t *testing.T) {
-	if got := registerRefusal(fmt.Errorf("failed to fetch ICDC metadata: %w", messagix.ErrICDCUnauthorized)); !strings.Contains(got, "sign in again") {
+	if got := secretRefusal(fmt.Errorf("failed to fetch ICDC metadata: %w", messagix.ErrICDCUnauthorized)); !strings.Contains(got, "link it again") {
 		t.Error(got)
 	}
-	if got := registerRefusal(errors.New("failed to register: unexpected status code 429")); !strings.Contains(got, "status code 429") {
+	if got := secretRefusal(errors.New("failed to register: unexpected status code 429")); !strings.Contains(got, "status code 429") {
 		t.Error(got)
+	}
+}
+
+func TestPlainChatsStayLiveWhenEncryptedChatsAreOff(t *testing.T) {
+	b := testBridge(t)
+	var told []object
+	emit = func(o object) { told = append(told, o) }
+	t.Cleanup(func() { emit = pipe.Emit })
+	b.up(&b.plainUp, true)
+	if b.online || len(told) != 0 {
+		t.Fatal("still is live before the encrypted side is", told)
+	}
+	refused := fmt.Errorf("%w: %w", errNoSecret, errors.New("failed to register: unexpected status code 404"))
+	b.secretDown(refused)
+	b.secretDown(refused)
+	if !b.online {
+		t.Fatal("plain chats are up, so still is live")
+	}
+	notices := 0
+	for _, o := range told {
+		if o["type"] == "notice" {
+			notices++
+			if text := o["text"].(string); !strings.Contains(text, "status code 404") || !strings.Contains(text, "Plain Messenger chats still work") {
+				t.Error(text)
+			}
+		}
+	}
+	if notices != 1 {
+		t.Fatal("the same reason is said once", told)
+	}
+	if err := b.secretOffline(); err == nil || !strings.Contains(err.Error(), "encrypted chats are off") {
+		t.Fatal(err)
+	}
+	b.secretUpAgain()
+	if last := told[len(told)-1]; last["type"] != "notice" || !strings.Contains(last["text"].(string), "work again") {
+		t.Fatal(last)
+	}
+	if b.secretOffline() != errOffline {
+		t.Fatal("with encrypted chats on, a missing connection is just offline")
+	}
+}
+
+func TestOnlyARefusedLinkingMayRegisterLater(t *testing.T) {
+	b := testBridge(t)
+	if on, err := b.saved.unregistered(b.ctx); on || err != nil {
+		t.Fatal(on, err)
+	}
+	if err := b.saved.setUnregistered(b.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := b.saved.unregistered(b.ctx); !on {
+		t.Fatal("the refusal was not kept")
+	}
+	if err := b.saved.forgetAll(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := b.saved.unregistered(b.ctx); on {
+		t.Fatal("unlinking keeps a refusal")
+	}
+	// With no refusal kept, a missing key still means linking again.
+	if _, err := b.device(&messagix.Client{}, me); !errors.Is(explain(err), errUnlinked) {
+		t.Fatal(err)
 	}
 }

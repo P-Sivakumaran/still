@@ -463,6 +463,8 @@ pub(crate) fn converse(
                 }
             }
             "status" => say(Note::Online(message["online"] == true)),
+            // Something worth knowing that does not stop the bridge.
+            "notice" => say(Note::Text(private::printable(message["text"].as_str().unwrap_or("")))),
             "caught_up" if !linking => settled = quiet,
             "caught_up" => {}
             "photo" => {
@@ -562,6 +564,23 @@ mod tests {
         let err = converse(Net::WhatsApp, fake(r#"read k; printf '{"type":"error","text":"bad\\u001b[2J"}\n'"#), "k", Some(Duration::ZERO), &mut store, None, &mut |_| {});
         assert_eq!(err.unwrap_err().to_string(), "bad[2J");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_notice_is_shown_and_the_bridge_carries_on() {
+        let mut store = Store::in_memory().unwrap();
+        let script = r#"read key
+            printf '{"type":"notice","text":"Encrypted chats are off\u001b[2J"}\n'
+            echo '{"type":"batch","n":1,"rooms":{"!fb/1":"Ann"},"events":[]}'
+            read ack; [ "$ack" = "ack 1" ] && echo '{"type":"caught_up"}'; sleep 5"#;
+        let mut texts = Vec::new();
+        converse(Net::Messenger, fake(script), "k", Some(Duration::from_millis(50)), &mut store, None, &mut |note| {
+            if let Note::Text(text) = note {
+                texts.push(text);
+            }
+        })
+        .unwrap();
+        assert!(texts.iter().any(|text| text == "Encrypted chats are off[2J"), "{texts:?}");
     }
 
     #[cfg(target_os = "macos")]

@@ -78,8 +78,13 @@ type bridge struct {
 	me     int64
 	plain  *messagix.Client
 	secret *whatsmeow.Client
-	// Both connections have to be up before still says it is live.
+	// Both connections have to be up before still says it is live, unless
+	// encrypted chats are not working on this Mac yet.
 	plainUp, secretUp, online bool
+	// secretOff says why encrypted chats are off, or is empty while they work.
+	secretOff string
+	// round counts connections, so a late encrypted retry from an old one does nothing.
+	round int
 
 	work    []func()
 	wake    chan struct{}
@@ -232,9 +237,11 @@ func (b *bridge) connect(jar *cookies.Cookies) error {
 	if me == 0 || me != jar.GetUserID() {
 		return stopped{errors.New("Facebook opened a different account than the login is for")}
 	}
-	if err = b.device(client, me); err != nil {
+	ready, err := b.device(client, me)
+	if err != nil && !errors.Is(err, errNoSecret) {
 		return err
 	}
+	refused := err
 	if b.saveLogin(jar) != nil {
 		return stopped{errFile}
 	}
@@ -242,9 +249,36 @@ func (b *bridge) connect(jar *cookies.Cookies) error {
 		b.linking = false
 		emit(object{"type": "linked"})
 	}
+	client.SetEventHandler(func(_ context.Context, evt any) { b.handlePlain(client, first, evt) })
+	b.mu.Lock()
+	b.round++
+	round := b.round
+	b.me, b.plain, b.secret = me, client, nil
+	b.mu.Unlock()
+	if err = client.Connect(b.ctx); err != nil {
+		return err
+	}
+	// Plain chats work without the encrypted side, so a failure there only turns encrypted chats off.
+	if ready {
+		refused = b.openSecret(client, round)
+	}
+	if refused != nil {
+		b.secretDown(refused)
+		if !errors.Is(refused, messagix.ErrICDCUnauthorized) {
+			go b.secretLater(client, me, round)
+		}
+	}
+	return nil
+}
+
+// errNoSecret means encrypted chats cannot start now, but plain chats can.
+var errNoSecret = errors.New("encrypted chats are not working on this Mac yet")
+
+// openSecret starts the encrypted connection for this round.
+func (b *bridge) openSecret(client *messagix.Client, round int) error {
 	secret, err := client.PrepareE2EEClient()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNoSecret, err)
 	}
 	// Meta is told a message arrived only after still has saved it.
 	secret.SynchronousAck = true
@@ -252,16 +286,23 @@ func (b *bridge) connect(jar *cookies.Cookies) error {
 	secret.UseRetryMessageStore = false
 	secret.SetMediaHTTPClient(&http.Client{Transport: pipe.Capped{RoundTripper: http.DefaultTransport.(*http.Transport).Clone()}})
 	secret.AddEventHandlerWithSuccessStatus(b.handleSecret)
-	client.SetEventHandler(func(_ context.Context, evt any) { b.handlePlain(client, first, evt) })
 	b.mu.Lock()
-	b.me, b.plain, b.secret = me, client, secret
+	if b.round != round {
+		b.mu.Unlock()
+		return nil
+	}
+	b.secret = secret
 	b.mu.Unlock()
-	if err = client.Connect(b.ctx); err != nil {
-		return err
-	}
 	if err = secret.Connect(); err != nil {
-		return err
+		secret.Disconnect()
+		b.mu.Lock()
+		if b.secret == secret {
+			b.secret = nil
+		}
+		b.mu.Unlock()
+		return fmt.Errorf("%w: %w", errNoSecret, err)
 	}
+	b.secretUpAgain()
 	if !b.historyOn.Load() && !b.historyAsk {
 		b.historyAsk = true
 		emit(object{"type": "pin"})
@@ -269,38 +310,110 @@ func (b *bridge) connect(jar *cookies.Cookies) error {
 	return nil
 }
 
-// device gives the client its key for encrypted chats. Every registration adds
-// a device to the account, which the person's contacts can be told about, so
-// only linking may do it.
-func (b *bridge) device(client *messagix.Client, me int64) error {
+// secretDown turns encrypted chats off and says so once.
+func (b *bridge) secretDown(err error) {
+	why := secretRefusal(err)
+	b.mu.Lock()
+	told := b.secretOff == why
+	b.secretOff = why
+	b.mu.Unlock()
+	b.up(&b.secretUp, false)
+	if !told {
+		emit(object{"type": "notice", "text": why + ". Plain Messenger chats still work"})
+	}
+}
+
+// secretUpAgain says when encrypted chats work after being off.
+func (b *bridge) secretUpAgain() {
+	b.mu.Lock()
+	was := b.secretOff != ""
+	b.secretOff = ""
+	b.mu.Unlock()
+	if was {
+		emit(object{"type": "notice", "text": "Encrypted Messenger chats work again"})
+	}
+}
+
+// secretLater tries the encrypted side again while this round's plain connection lasts.
+func (b *bridge) secretLater(client *messagix.Client, me int64, round int) {
+	for wait := 5 * time.Minute; ; wait = min(wait*2, time.Hour) {
+		select {
+		case <-time.After(wait):
+		case <-b.ctx.Done():
+			return
+		}
+		b.mu.Lock()
+		gone := b.round != round
+		b.mu.Unlock()
+		if gone {
+			return
+		}
+		ready, err := b.device(client, me)
+		if err != nil && !errors.Is(err, errNoSecret) {
+			b.restart(err)
+			return
+		}
+		if ready {
+			if err = b.openSecret(client, round); err == nil {
+				return
+			}
+		}
+		b.secretDown(err)
+		// Facebook will not change its mind about this sign-in, so asking again only adds noise.
+		if errors.Is(err, messagix.ErrICDCUnauthorized) {
+			return
+		}
+	}
+}
+
+// device gives the client its key for encrypted chats, and says whether it has one. Every
+// registration adds a device to the account, which the person's contacts can be told about, so
+// only linking may do it, or a later try after Messenger refused one during linking.
+func (b *bridge) device(client *messagix.Client, me int64) (bool, error) {
 	device, err := b.container.GetFirstDevice(b.ctx)
 	if err != nil {
-		return stopped{errFile}
+		return false, stopped{errFile}
 	}
 	mine := device.ID != nil && int64(device.ID.UserInt()) == me
-	if !mine && !b.linking {
-		return stopped{errUnlinked}
-	}
 	if !mine && device.ID != nil {
+		// A key for another account.
+		if !b.linking {
+			return false, stopped{errUnlinked}
+		}
 		if err = device.Delete(b.ctx); err != nil {
-			return stopped{errFile}
+			return false, stopped{errFile}
 		}
 		device = b.container.NewDevice()
 	}
+	if !mine && !b.linking {
+		refused, err := b.saved.unregistered(b.ctx)
+		if err != nil {
+			return false, stopped{errFile}
+		}
+		if !refused {
+			return false, stopped{errUnlinked}
+		}
+	}
 	client.SetDevice(device)
 	if mine {
-		return nil
+		return true, nil
 	}
 	if err = client.RegisterE2EE(b.ctx, me); err != nil {
-		return stopped{errors.New(registerRefusal(err))}
+		if b.saved.setUnregistered(b.ctx, true) != nil {
+			return false, stopped{errFile}
+		}
+		return false, fmt.Errorf("%w: %w", errNoSecret, err)
 	}
-	if err = device.Save(b.ctx); err != nil {
-		return stopped{errFile}
+	if device.Save(b.ctx) != nil || b.saved.setUnregistered(b.ctx, false) != nil {
+		return false, stopped{errFile}
 	}
-	return nil
+	return true, nil
 }
 
 func (b *bridge) disconnect() {
+	b.mu.Lock()
+	b.round++
+	b.mu.Unlock()
 	plain, secret := b.clients()
 	if plain != nil {
 		plain.SetEventHandler(nil)
@@ -329,7 +442,7 @@ func (b *bridge) up(which *bool, up bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	*which = up
-	if online := b.plainUp && b.secretUp; online != b.online {
+	if online := b.plainUp && (b.secretUp || b.secretOff != ""); online != b.online {
 		b.online = online
 		emit(object{"type": "status", "online": online})
 	}
@@ -464,25 +577,40 @@ func (b *bridge) handleSecret(evt any) bool {
 		case events.ConnectFailureGeneric, events.ConnectFailureInternalServerError, events.ConnectFailureServiceUnavailable:
 			b.restart(nil)
 		default:
-			stop("Messenger refused the connection for encrypted chats. Unlink it, then link it again")
+			// Only the encrypted side was refused, so plain chats carry on.
+			b.dropSecret(fmt.Errorf("%w: Messenger refused the connection (%s)", errNoSecret, evt.Reason))
 		}
 	}
 	return true
 }
 
-// registerRefusal says why Messenger did not take this Mac for encrypted chats. The library's
-// reasons hold no keys or tokens, only what step failed, so the person can see them.
-func registerRefusal(err error) string {
-	const lead = "Messenger did not accept this Mac for encrypted chats"
+// secretRefusal says why encrypted chats are off. The library's reasons hold no keys or tokens,
+// only what step failed, so the person can see them.
+func secretRefusal(err error) string {
+	const lead = "Encrypted Messenger chats are off on this Mac"
 	switch {
 	case errors.Is(err, messagix.ErrICDCUnauthorized):
-		return lead + ": Facebook did not trust this sign-in for them. Unlink Messenger, sign in again, and link it"
+		return lead + ": Facebook did not trust this sign-in for them. Unlink Messenger and link it again to retry"
 	case strings.Contains(err.Error(), "failed to send request"):
-		return lead + ": Facebook could not be reached. Check the connection and try again"
+		return lead + ": Facebook could not be reached. still tries again on its own"
 	}
-	reason := err.Error()
+	reason := strings.TrimPrefix(err.Error(), errNoSecret.Error()+": ")
 	if len(reason) > 160 {
 		reason = reason[:160]
 	}
-	return lead + " (" + reason + "). Try again later"
+	return lead + " (" + reason + "). still tries again on its own"
+}
+
+// dropSecret closes a refused encrypted connection and tries again later.
+func (b *bridge) dropSecret(err error) {
+	b.mu.Lock()
+	plain, secret, me, round := b.plain, b.secret, b.me, b.round
+	b.secret = nil
+	b.mu.Unlock()
+	if secret == nil || plain == nil {
+		return
+	}
+	go secret.Disconnect()
+	b.secretDown(err)
+	go b.secretLater(plain, me, round)
 }
