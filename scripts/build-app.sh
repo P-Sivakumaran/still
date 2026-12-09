@@ -5,13 +5,15 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/client/target/release"
 cargo build --release --manifest-path "$root/client/Cargo.toml"
 "$root/scripts/build-bridge.sh" release
+. "$root/scripts/nets.sh"
 app="$out/Still.app"
 art="$out/brand"
 rm -rf "$app" "$art"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 "$out/still" --brand "$art"
 iconutil -c icns "$art/still.iconset" -o "$app/Contents/Resources/still.icns"
-cp "$out/still" "$out/still-whatsapp" "$out/still-instagram" "$out/still-messenger" "$app/Contents/MacOS/"
+cp "$out/still" "$app/Contents/MacOS/"
+for net in $NETS; do cp "$out/still-$net" "$app/Contents/MacOS/"; done
 short=$(awk -F'"' '/^version = / { print $2; exit }' "$root/client/Cargo.toml")
 build=$(date +%Y%m%d%H%M%S)
 source=$(printf '%s' "$root" | sed 's/&/\&amp;/g; s/</\&lt;/g')
@@ -33,7 +35,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null
-codesign --force --sign - "$app/Contents/MacOS/still-whatsapp" "$app/Contents/MacOS/still-instagram" "$app/Contents/MacOS/still-messenger"
+for net in $NETS; do codesign --force --sign - "$app/Contents/MacOS/still-$net"; done
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 echo "built $app"

@@ -35,7 +35,20 @@ pub enum Net {
 }
 
 impl Net {
-    pub const ALL: [Net; 3] = [Net::WhatsApp, Net::Instagram, Net::Messenger];
+    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger];
+    /// How many networks still knows. Everything sized by network uses it.
+    pub const COUNT: usize = 3;
+
+    /// The network a number key picks in a list of accounts, counting from 1.
+    pub fn numbered(key: char) -> Option<Net> {
+        let n = key.to_digit(10)? as usize;
+        Net::ALL.get(n.checked_sub(1)?).copied()
+    }
+
+    /// The sandbox its bridge runs in. All three need only their folder and port 443.
+    fn sandbox(self) -> &'static str {
+        SANDBOX
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -306,7 +319,7 @@ fn sandboxed(net: Net, mode: Mode, dir: &Path) -> Result<Command> {
     let dir = dir.canonicalize()?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command
-        .args(["-D", &format!("EXE={}", exe.display()), "-D", &format!("DIR={}", dir.display()), "-p", SANDBOX])
+        .args(["-D", &format!("EXE={}", exe.display()), "-D", &format!("DIR={}", dir.display()), "-p", net.sandbox()])
         .arg(&exe)
         .arg(mode.as_str())
         .arg(&dir)
@@ -564,6 +577,21 @@ mod tests {
         let err = converse(Net::WhatsApp, fake(r#"read k; printf '{"type":"error","text":"bad\\u001b[2J"}\n'"#), "k", Some(Duration::ZERO), &mut store, None, &mut |_| {});
         assert_eq!(err.unwrap_err().to_string(), "bad[2J");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn number_keys_pick_only_networks_that_exist() {
+        assert_eq!(Net::numbered('1'), Some(Net::WhatsApp));
+        assert_eq!(Net::numbered(char::from_digit(Net::COUNT as u32, 10).unwrap()), Net::ALL.last().copied());
+        for key in ['0', '9', 'a', char::from_digit(Net::COUNT as u32 + 1, 10).unwrap()] {
+            assert_eq!(Net::numbered(key), None, "{key}");
+        }
+        let built = include_str!("../../scripts/nets.sh").lines().find_map(|line| line.strip_prefix("NETS=\"")?.strip_suffix('"')).unwrap();
+        assert_eq!(built.split(' ').collect::<Vec<_>>(), Net::ALL.map(Net::slug), "scripts/nets.sh builds every network and no other");
+        for (n, net) in Net::ALL.into_iter().enumerate() {
+            assert_eq!(net as usize, n, "links are indexed by network");
+            assert!(Net::ALL.iter().filter(|other| other.prefix() == net.prefix() || other.slug() == net.slug()).count() == 1);
+        }
     }
 
     #[test]

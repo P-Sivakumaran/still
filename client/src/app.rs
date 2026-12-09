@@ -381,7 +381,7 @@ pub struct App {
     /// How many of the newest events are loaded.
     depth: i64,
     status: String,
-    links: [Link; 3],
+    links: [Link; Net::COUNT],
     /// False while another window is in front, so nothing is marked read unseen.
     looking: bool,
     /// The first message that was unread when the chat was opened.
@@ -483,7 +483,7 @@ pub struct App {
     /// The network being unlinked, and whether its open connection has ended.
     leaving: Option<(Net, bool)>,
     /// Networks whose connection ended by itself.
-    lost: [bool; 3],
+    lost: [bool; Net::COUNT],
     /// The bottom line as last seen, and since when.
     said: (String, Instant),
     /// `q` was pressed once while something unsent would be lost.
@@ -620,7 +620,7 @@ impl App {
             people: None,
             wish: None,
             leaving: None,
-            lost: [false; 3],
+            lost: [false; Net::COUNT],
             said: (String::new(), Instant::now()),
             quitting: false,
             counts: true,
@@ -745,7 +745,7 @@ impl App {
     fn rest(&mut self) {
         let busy = self.compose.is_some() || self.recording.is_some() || self.history_pin.is_some() || self.saving.is_some() || self.leaving.is_some();
         let playing = self.speaker.playing() || self.video.is_some() || self.viewing.is_some();
-        if self.live() && !busy && !playing && self.sending.is_empty() && self.lost == [false; 3] {
+        if self.live() && !busy && !playing && self.sending.is_empty() && self.lost == [false; Net::COUNT] {
             self.status = self.connection();
         }
     }
@@ -1352,8 +1352,8 @@ impl App {
                 self.linking = Some(Linking::Login(*net, String::new()));
                 self.signing = None;
             }
-            (Linking::Pick, Key::Char(c @ '1'..='3')) => {
-                let link = &self.links[c as usize - '1' as usize];
+            (Linking::Pick, Key::Char(c)) if Net::numbered(c).is_some() => {
+                let link = &self.links[Net::numbered(c).map_or(0, |net| net as usize)];
                 if link.notes.is_some() && !link.unlinked {
                     self.status = format!("{} is already linked", link.net.name());
                 } else {
@@ -2271,12 +2271,11 @@ impl App {
         }
         match self.beginning.take() {
             Some(Beginning::Pick) => {
-                if let Key::Char(c @ '1'..='3') = key {
-                    let net = Net::ALL[c as usize - '1' as usize];
-                    if self.links[net as usize].live {
-                        self.beginning = Some(Beginning::Who { net, text: String::new() });
-                        return Ok(());
-                    }
+                if let Some(net) = if let Key::Char(c) = key { Net::numbered(c) } else { None }
+                    && self.links[net as usize].live
+                {
+                    self.beginning = Some(Beginning::Who { net, text: String::new() });
+                    return Ok(());
                 }
                 self.beginning = Some(Beginning::Pick);
             }
@@ -4560,7 +4559,7 @@ fn draw_begin(buf: &mut Buffer, area: Rect, look: &Theme, beginning: &Beginning,
     settings::draw_page(buf, area, look, &lines, false)
 }
 
-fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, states: [&str; 3]) -> Vec<Choice> {
+fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, states: [&str; Net::COUNT]) -> Vec<Choice> {
     let lines = match linking {
         Linking::Pick => {
             let mut lines = vec!["Accounts".to_string(), String::new()];
