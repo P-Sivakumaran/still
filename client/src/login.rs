@@ -76,6 +76,12 @@ pub fn pick<T: AsRef<str>>(net: Net, all: &[(T, T)]) -> Option<Value> {
     Some(login)
 }
 
+/// The browser name the bridge sends Facebook, if it looks like one. The sign-in window uses it,
+/// so the login and the bridge look like one browser.
+pub fn agent(name: &str) -> Option<String> {
+    (name.starts_with("Mozilla/5.0 (") && name.len() <= 300 && name.bytes().all(|b| (b' '..=b'~').contains(&b))).then(|| name.to_string())
+}
+
 /// The line the sign-in window prints. It is checked again here.
 pub fn from_window(net: Net, line: &str) -> Option<Value> {
     let login: Value = serde_json::from_str(line).ok()?;
@@ -111,6 +117,15 @@ mod tests {
         let curl = "curl 'https://www.facebook.com/messages/?xs=no&c_user=1' -H 'Cookie: sb=S; datr=D; c_user=42; xs=7%3Aab%3A2; presence=P'";
         assert_eq!(find(Net::Messenger, curl).unwrap(), json!({"xs": "7%3Aab%3A2", "c_user": "42", "datr": "D", "sb": "S"}));
         assert!(find(Net::Instagram, curl).is_none(), "a Facebook login is not an Instagram one");
+    }
+
+    #[test]
+    fn only_a_plain_browser_name_reaches_the_window() {
+        let chrome = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
+        assert_eq!(agent(chrome).as_deref(), Some(chrome));
+        for bad in ["", "curl/8", "Mozilla/5.0 (X)\nCookie: x", &format!("Mozilla/5.0 ({})", "a".repeat(300)), "Mozilla/5.0 (é)"] {
+            assert!(agent(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

@@ -137,8 +137,8 @@ pub enum Note {
     Sent(u64, Option<String>, Option<String>),
     /// The code to scan, as lines of half blocks.
     Code(Vec<String>),
-    /// The bridge is waiting for a login.
-    Login,
+    /// The bridge is waiting for a login, with the browser name the sign-in window should use.
+    Login(Option<String>),
     /// Messenger is waiting for the secure-storage PIN. The digits are not in this note.
     Pin,
     Linked,
@@ -190,13 +190,13 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
     let saved = converse(net, sandboxed(net, mode, &dir)?, &session_key(net, &dir)?, Some(SYNC_QUIET), &mut store, Some(asks), &mut |note| {
         match note {
             Note::Text(text) => println!("{text}"),
-            Note::Login => {
+            Note::Login(agent) => {
                 println!("{} does not allow unofficial apps, and it can lock or ban an account that uses one.\n", net.name());
                 if net == Net::Messenger {
                     println!("{}\n", login::ENCRYPTED.join("\n"));
                 }
                 println!("Sign in to the window that opens. It closes by itself.");
-                let login = SignIn::open(net).ok().and_then(|window| window.poll(Duration::from_secs(14 * 60)).flatten());
+                let login = SignIn::open(net, agent.as_deref()).ok().and_then(|window| window.poll(Duration::from_secs(14 * 60)).flatten());
                 if let Some(login) = login {
                     let _ = ask.send(Ask::Login(login));
                     return;
@@ -434,7 +434,7 @@ pub(crate) fn converse(
             "qr" => {
                 say(Note::Code(qr(message["code"].as_str().context("empty code")?)?));
             }
-            "login" => say(Note::Login),
+            "login" => say(Note::Login(message["agent"].as_str().and_then(crate::login::agent))),
             "pin" => {
                 asking = linking && quiet.is_some();
                 say(Note::Pin);
@@ -571,15 +571,18 @@ mod tests {
         let mut store = Store::in_memory().unwrap();
         let script = r#"read key
             printf '{"type":"notice","text":"Encrypted chats are off\u001b[2J"}\n'
+            echo '{"type":"login","agent":"Mozilla/5.0 (X11; Linux x86_64) Chrome/157"}'
+            echo '{"type":"login","agent":"bad agent"}'
             echo '{"type":"batch","n":1,"rooms":{"!fb/1":"Ann"},"events":[]}'
             read ack; [ "$ack" = "ack 1" ] && echo '{"type":"caught_up"}'; sleep 5"#;
-        let mut texts = Vec::new();
-        converse(Net::Messenger, fake(script), "k", Some(Duration::from_millis(50)), &mut store, None, &mut |note| {
-            if let Note::Text(text) = note {
-                texts.push(text);
-            }
+        let (mut texts, mut agents) = (Vec::new(), Vec::new());
+        converse(Net::Messenger, fake(script), "k", Some(Duration::from_millis(50)), &mut store, None, &mut |note| match note {
+            Note::Text(text) => texts.push(text),
+            Note::Login(agent) => agents.push(agent),
+            _ => {}
         })
         .unwrap();
+        assert_eq!(agents, [Some("Mozilla/5.0 (X11; Linux x86_64) Chrome/157".to_string()), None]);
         assert!(texts.iter().any(|text| text == "Encrypted chats are off[2J"), "{texts:?}");
     }
 

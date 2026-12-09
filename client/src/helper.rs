@@ -178,6 +178,9 @@ pub fn page_by(exe: &Path, pdf: &[u8], number: usize) -> Result<(RgbImage, usize
     Ok((RgbImage::from_raw(w, h, pixels).context("page size")?, pages as usize))
 }
 
+/// Where the sign-in window finds the browser name to use.
+const AGENT: &str = "STILL_SIGN_IN_AGENT";
+
 /// The open sign-in window. Dropping it closes the window.
 pub struct SignIn {
     _child: Stop,
@@ -185,12 +188,19 @@ pub struct SignIn {
 }
 
 impl SignIn {
-    pub fn open(net: Net) -> Result<Self> {
+    /// `agent` is the browser name the window gives the site, already checked by `login::agent`.
+    pub fn open(net: Net, agent: Option<&str>) -> Result<Self> {
         if cfg!(test) {
             bail!("a test opens no window");
         }
         // The helper ends when its input does, so it cannot outlive still.
-        let child = Command::new(me()?).args(["--helper", net.slug()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut command = Command::new(me()?);
+        command.args(["--helper", net.slug()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.env_remove(AGENT);
+        if let Some(agent) = agent {
+            command.env(AGENT, agent);
+        }
+        let child = command.spawn()?;
         let mut child = Stop(child);
         let output = child.0.stdout.take().context("helper output")?;
         let (say, done) = mpsc::channel();
@@ -348,8 +358,13 @@ mod mac {
             setup.setWebsiteDataStore(&store);
             // What Safari adds. Without it the page thinks this is an app's built-in browser.
             setup.setApplicationNameForUserAgent(Some(&NSString::from_str("Version/18.0 Safari/605.1.15")));
+            // The bridge's own browser name, checked again, so the site sees one browser from login on.
+            let agent = std::env::var(AGENT).ok().and_then(|name| crate::login::agent(&name));
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(520.0, 760.0));
             let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(main), frame, &setup);
+            if let Some(agent) = agent {
+                web.setCustomUserAgent(Some(&NSString::from_str(&agent)));
+            }
             let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable;
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(main), frame, style, NSBackingStoreType::Buffered, false);
             window.setReleasedWhenClosed(false);

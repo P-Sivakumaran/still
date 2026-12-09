@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -136,7 +137,9 @@ func run(mode, dir string) error {
 	case mode == "sync" && login == "":
 		return errUnlinked
 	case mode == "link":
-		emit(object{"type": "login"})
+		// The sign-in window uses the same browser name the bridge sends afterwards, so Facebook
+		// sees one browser, as upstream's own login does.
+		emit(object{"type": "login", "agent": useragent.UserAgent})
 		select {
 		case login = <-pipe.Logins:
 		case <-time.After(15 * time.Minute):
@@ -285,7 +288,7 @@ func (b *bridge) openSecret(client *messagix.Client, round int) error {
 	secret.EnableDecryptedEventBuffer = true
 	secret.UseRetryMessageStore = false
 	secret.SetMediaHTTPClient(&http.Client{Transport: pipe.Capped{RoundTripper: http.DefaultTransport.(*http.Transport).Clone()}})
-	secret.AddEventHandlerWithSuccessStatus(b.handleSecret)
+	secret.AddEventHandlerWithSuccessStatus(func(evt any) bool { return b.handleSecret(round, evt) })
 	b.mu.Lock()
 	if b.round != round {
 		b.mu.Unlock()
@@ -344,6 +347,12 @@ func (b *bridge) secretLater(client *messagix.Client, me int64, round int) {
 			return
 		}
 		ready, err := b.device(client, me)
+		b.mu.Lock()
+		gone = b.round != round
+		b.mu.Unlock()
+		if gone {
+			return
+		}
 		if err != nil && !errors.Is(err, errNoSecret) {
 			b.restart(err)
 			return
@@ -352,6 +361,12 @@ func (b *bridge) secretLater(client *messagix.Client, me int64, round int) {
 			if err = b.openSecret(client, round); err == nil {
 				return
 			}
+		}
+		b.mu.Lock()
+		gone = b.round != round
+		b.mu.Unlock()
+		if gone {
+			return
 		}
 		b.secretDown(err)
 		// Facebook will not change its mind about this sign-in, so asking again only adds noise.
@@ -381,6 +396,13 @@ func (b *bridge) device(client *messagix.Client, me int64) (bool, error) {
 		device = b.container.NewDevice()
 	}
 	if !mine && !b.linking {
+		unauthorized, err := b.saved.unauthorized(b.ctx)
+		if err != nil {
+			return false, stopped{errFile}
+		}
+		if unauthorized {
+			return false, fmt.Errorf("%w: %w", errNoSecret, messagix.ErrICDCUnauthorized)
+		}
 		refused, err := b.saved.unregistered(b.ctx)
 		if err != nil {
 			return false, stopped{errFile}
@@ -394,12 +416,18 @@ func (b *bridge) device(client *messagix.Client, me int64) (bool, error) {
 		return true, nil
 	}
 	if err = client.RegisterE2EE(b.ctx, me); err != nil {
-		if b.saved.setUnregistered(b.ctx, true) != nil {
-			return false, stopped{errFile}
+		if errors.Is(err, messagix.ErrICDCUnauthorized) {
+			if b.saved.setUnauthorized(b.ctx, true) != nil {
+				return false, stopped{errFile}
+			}
+		} else {
+			if b.saved.setUnregistered(b.ctx, true) != nil {
+				return false, stopped{errFile}
+			}
 		}
 		return false, fmt.Errorf("%w: %w", errNoSecret, err)
 	}
-	if device.Save(b.ctx) != nil || b.saved.setUnregistered(b.ctx, false) != nil {
+	if device.Save(b.ctx) != nil || b.saved.setUnregistered(b.ctx, false) != nil || b.saved.setUnauthorized(b.ctx, false) != nil {
 		return false, stopped{errFile}
 	}
 	return true, nil
@@ -543,13 +571,24 @@ func (b *bridge) handlePlain(client *messagix.Client, first *table.LSTable, evt 
 }
 
 // handleSecret returns false when the message should come again.
-func (b *bridge) handleSecret(evt any) bool {
-	stop := func(why string) { b.restart(stopped{errors.New(why)}) }
+func (b *bridge) handleSecret(round int, evt any) bool {
+	// Messages are saved whichever connection brought them. Only news about the connection
+	// itself is ignored once a newer one has started.
 	switch evt := evt.(type) {
 	case *events.FBMessage:
 		return b.hold(evt)
 	case *events.Receipt:
 		b.secretReceipt(evt)
+		return true
+	}
+	b.mu.Lock()
+	stale := b.round != round
+	b.mu.Unlock()
+	if stale {
+		return true
+	}
+	stop := func(why string) { b.restart(stopped{errors.New(why)}) }
+	switch evt := evt.(type) {
 	case *events.Connected:
 		// Only now has Messenger accepted the encrypted connection.
 		b.up(&b.secretUp, true)
@@ -578,7 +617,7 @@ func (b *bridge) handleSecret(evt any) bool {
 			b.restart(nil)
 		default:
 			// Only the encrypted side was refused, so plain chats carry on.
-			b.dropSecret(fmt.Errorf("%w: Messenger refused the connection (%s)", errNoSecret, evt.Reason))
+			b.dropSecret(round, fmt.Errorf("%w: Messenger refused the connection (%s)", errNoSecret, evt.Reason))
 		}
 	}
 	return true
@@ -602,9 +641,13 @@ func secretRefusal(err error) string {
 }
 
 // dropSecret closes a refused encrypted connection and tries again later.
-func (b *bridge) dropSecret(err error) {
+func (b *bridge) dropSecret(round int, err error) {
 	b.mu.Lock()
-	plain, secret, me, round := b.plain, b.secret, b.me, b.round
+	if b.round != round {
+		b.mu.Unlock()
+		return
+	}
+	plain, secret, me := b.plain, b.secret, b.me
 	b.secret = nil
 	b.mu.Unlock()
 	if secret == nil || plain == nil {
