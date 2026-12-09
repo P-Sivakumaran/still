@@ -63,10 +63,12 @@ func fail(err error) {
 }
 
 type bridge struct {
-	ctx    context.Context
-	saved  saved
+	ctx   context.Context
+	saved saved
+	// client and feed change on each reconnect. Code outside stay reads them with live.
 	client *telegram.Client
 	feed   *updates.Manager
+	up     bool
 	// signing is true while the QR login runs. Its updates skip the manager, which is not started yet.
 	signing atomic.Bool
 	login   tg.UpdateDispatcher
@@ -152,7 +154,10 @@ func (b *bridge) newClient() (*telegram.Client, error) {
 	feed := tg.NewUpdateDispatcher()
 	b.handlers(feed)
 	b.login = tg.NewUpdateDispatcher()
-	b.feed = updates.New(updates.Config{Handler: feed, Storage: b.saved, AccessHasher: b.saved, StopOnApplyError: true})
+	manager := updates.New(updates.Config{Handler: feed, Storage: b.saved, AccessHasher: b.saved, StopOnApplyError: true})
+	b.mu.Lock()
+	b.feed = manager
+	b.mu.Unlock()
 	route := telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
 		if b.signing.Load() {
 			return b.login.Handle(ctx, u)
@@ -171,7 +176,9 @@ func (b *bridge) stay(linking bool) error {
 		if err != nil {
 			return err
 		}
+		b.mu.Lock()
 		b.client = client
+		b.mu.Unlock()
 		start := time.Now()
 		err = client.Run(b.ctx, func(ctx context.Context) error {
 			if linking {
@@ -186,6 +193,7 @@ func (b *bridge) stay(linking bool) error {
 			b.setMe(self.ID)
 			emit(object{"type": "status", "online": true})
 			return b.feed.Run(ctx, client.API(), self.ID, updates.AuthOptions{OnStart: func(ctx context.Context) {
+				b.setUp(true)
 				first := linking
 				if linking {
 					linking = false
@@ -200,6 +208,7 @@ func (b *bridge) stay(linking bool) error {
 				emit(object{"type": "caught_up"})
 			}})
 		})
+		b.setUp(false)
 		emit(object{"type": "status", "online": false})
 		if stop := explain(err); stop != nil {
 			if errors.Is(stop, errUnlinked) {
@@ -305,6 +314,19 @@ func (b *bridge) logOut() {
 		_, err := client.API().AuthLogOut(ctx)
 		return err
 	})
+}
+
+func (b *bridge) setUp(up bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.up = up
+}
+
+// live is the connection to send on, while there is one.
+func (b *bridge) live() (*telegram.Client, *updates.Manager, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.client, b.feed, b.up && b.me != 0
 }
 
 func (b *bridge) setMe(id int64) {

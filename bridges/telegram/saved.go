@@ -120,6 +120,12 @@ func (s saved) sender(ctx context.Context, room string, id int) (sender int64, e
 	return
 }
 
+// known is whether still saved this message.
+func (s saved) known(ctx context.Context, room string, id int) (bool, error) {
+	var one int
+	return s.one(ctx, []any{&one}, "SELECT 1 FROM messages WHERE room = ? AND id = ?", room, id)
+}
+
 // rooms finds the chats of messages deleted outside supergroups, where Telegram names only the ids.
 // Those ids are unique across all such chats of an account.
 func (s saved) rooms(ctx context.Context, ids []int) (map[int]string, error) {

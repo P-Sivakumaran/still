@@ -85,6 +85,12 @@ func TestMessagesBecomeEvents(t *testing.T) {
 	if edit, _ = b.edit(ctx, &tg.Message{ID: 99, PeerID: &tg.PeerUser{UserID: 7}}); edit != nil {
 		t.Fatal("an edit of a message still never had is dropped")
 	}
+	if known, _ := b.saved.known(ctx, "!tg/u7", 11); !known {
+		t.Fatal("a saved message is known")
+	}
+	if known, _ := b.saved.known(ctx, "!tg/s6", 11); known {
+		t.Fatal("a message in another chat is not")
+	}
 	found, err := b.saved.rooms(ctx, []int{11, 12, 404})
 	if err != nil || found[11] != "!tg/u7" || found[12] != "!tg/c5" || len(found) != 2 {
 		t.Fatal("a deletion finds its chat by id", found, err)
@@ -134,6 +140,13 @@ func TestOnlyClearRequestsAreSent(t *testing.T) {
 	}
 	if echo(&tg.Updates{}, request, "!tg/u7", me) != nil {
 		t.Fatal("an answer without a number shows nothing yet")
+	}
+	if failed(tgerr.New(403, "CHAT_WRITE_FORBIDDEN")).Error() != "Not sent (CHAT_WRITE_FORBIDDEN)" || failed(context.DeadlineExceeded) != errUnsure {
+		t.Fatal("a refusal is not sent; a lost answer may have arrived")
+	}
+	b := testBridge(t)
+	if err := b.transmit(pipe.Request{Chat: "!tg/u7", Text: "hi"}); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Fatal("nothing is sent before the connection is up", err)
 	}
 }
 

@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"still/pipe"
 )
 
@@ -74,8 +76,18 @@ func randomID() int64 {
 	return int64(binary.LittleEndian.Uint64(raw[:]))
 }
 
+// failed says what became of a request Telegram answered with an error. A named error is a refusal,
+// so the message was not sent. Anything else may have arrived.
+func failed(err error) error {
+	if rpc, ok := tgerr.As(err); ok {
+		return fmt.Errorf("Not sent (%s)", rpc.Type)
+	}
+	return errUnsure
+}
+
 func (b *bridge) transmit(r pipe.Request) error {
-	if b.client == nil || b.own() == 0 {
+	client, feed, up := b.live()
+	if !up {
 		return errors.New("Not sent: offline")
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 2*time.Minute)
@@ -85,7 +97,7 @@ func (b *bridge) transmit(r pipe.Request) error {
 		return err
 	}
 	kind, channel, _ := parseRoom(r.Chat)
-	api := b.client.API()
+	api := client.API()
 	switch {
 	case r.Edit != nil:
 		sender, err := b.saved.sender(ctx, r.Chat, messageOf(r.Edit))
@@ -94,27 +106,30 @@ func (b *bridge) transmit(r pipe.Request) error {
 		}
 		answer, err := api.MessagesEditMessage(ctx, &tg.MessagesEditMessageRequest{Peer: peer, ID: messageOf(r.Edit), Message: r.Text})
 		if err != nil {
-			return errUnsure
+			return failed(err)
 		}
 		// The change comes back as an update, which shows it.
-		_ = b.feed.Handle(ctx, answer)
+		_ = feed.Handle(ctx, answer)
 		return nil
 	case r.Delete != nil:
 		id := messageOf(r.Delete)
+		if sender, err := b.saved.sender(ctx, r.Chat, id); err != nil || sender != b.own() {
+			return errors.New("Not sent: still can unsend only your own messages")
+		}
 		if kind == 's' {
 			affected, err := api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
 				Channel: &tg.InputChannel{ChannelID: channel, AccessHash: peer.(*tg.InputPeerChannel).AccessHash}, ID: []int{id},
 			})
 			if err != nil {
-				return errUnsure
+				return failed(err)
 			}
-			_ = b.feed.HandleAffected(ctx, channel, affected.Pts, affected.PtsCount)
+			_ = feed.HandleAffected(ctx, channel, affected.Pts, affected.PtsCount)
 		} else {
 			affected, err := api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: []int{id}})
 			if err != nil {
-				return errUnsure
+				return failed(err)
 			}
-			_ = b.feed.HandleAffected(ctx, 0, affected.Pts, affected.PtsCount)
+			_ = feed.HandleAffected(ctx, 0, affected.Pts, affected.PtsCount)
 		}
 		return b.deleted(ctx, map[int]string{id: r.Chat})
 	}
@@ -124,7 +139,7 @@ func (b *bridge) transmit(r pipe.Request) error {
 	}
 	answer, err := api.MessagesSendMessage(ctx, request)
 	if err != nil {
-		return errUnsure
+		return failed(err)
 	}
 	// Telegram answers with the new id. The message is shown at once, then the update confirms it.
 	sent := echo(answer, request, r.Chat, b.own())
@@ -133,7 +148,7 @@ func (b *bridge) transmit(r pipe.Request) error {
 			b.deliver([]object{event}, nil, nil)
 		}
 	}
-	_ = b.feed.Handle(ctx, answer)
+	_ = feed.Handle(ctx, answer)
 	return nil
 }
 

@@ -5728,6 +5728,8 @@ mod tests {
         press(&mut app, &[Key::Enter]);
         assert!(screen(&mut app, 100, 30).contains("That password was wrong"), "an empty password is not sent");
         assert!(asks.try_recv().is_err());
+        press(&mut app, &[Key::Esc]);
+        assert!(app.linking.is_none() && matches!(asks.try_recv(), Ok(Ask::Stop)), "esc stops the bridge");
         // New Telegram chats start on the phone.
         app.linking = None;
         app.beginning = Some(Beginning::Pick);

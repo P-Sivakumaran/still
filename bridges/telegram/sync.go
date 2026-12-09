@@ -73,9 +73,17 @@ func (b *bridge) handlers(d tg.UpdateDispatcher) {
 		return b.deleted(ctx, rooms)
 	})
 	d.OnDeleteChannelMessages(func(ctx context.Context, _ tg.Entities, u *tg.UpdateDeleteChannelMessages) error {
+		// Only messages still saved, so a channel still does not show makes no empty chat.
 		rooms := map[int]string{}
+		room := roomID('s', u.ChannelID)
 		for _, id := range u.Messages {
-			rooms[id] = roomID('s', u.ChannelID)
+			known, err := b.saved.known(ctx, room, id)
+			if err != nil {
+				return err
+			}
+			if known {
+				rooms[id] = room
+			}
 		}
 		return b.deleted(ctx, rooms)
 	})
