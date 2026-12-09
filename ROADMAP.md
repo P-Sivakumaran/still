@@ -42,20 +42,21 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 - [x] Test: number keys pick only networks that exist, and links are indexed by network.
 
 ### M1: Telegram, linking and text. Branch `feat/telegram`
-- [ ] `bridges/telegram` with gotd. `session.db` is encrypted, the same way as the other bridges.
-- [ ] Linking:
+- [x] `bridges/telegram` with gotd. `session.db` is encrypted, the same way as the other bridges.
+- [x] Linking:
   - API ID and hash, entered once and stored encrypted;
   - a QR login, reusing the WhatsApp code screen;
   - a prompt for the two-step verification password.
-- [ ] Sync: recent direct chats and groups, with a gentle first pass that honours `FLOOD_WAIT`. Channels and secret chats are left out, and the docs say so.
-- [ ] Live updates. Text in: replies, edits, deletes, reactions. Text out: send, reply, react.
-- [ ] `verify-telegram-build.sh` bans `SetTyping`, `UpdateStatus` and `ReadHistory`.
+- [x] Sync: recent direct chats and groups, with a gentle first pass that honours `FLOOD_WAIT`. Channels and secret chats are left out, and the docs say so.
+- [x] Live updates. Text in: replies, edits, deletes. Text out: send, reply, edit, unsend. Reactions moved to M2.
+- [x] `verify-telegram-build.sh` bans `SetTyping`, `UpdateStatus` and `ReadHistory`.
 - [ ] Definition of done.
 
 ### M2: Telegram, media and people. Branch `feat/telegram-media`
 - [ ] Photos, files, voice notes, stickers: downloads are asked for on demand, as with the other networks.
 - [ ] Sending photos and files.
-- [ ] Address-book cards from contacts and direct chats, with the @username.
+- [ ] Reactions, in and out.
+- [x] Address-book cards from contacts and direct chats, with the @username. Done in M1.
 - [ ] Definition of done.
 
 ### M3: a stable signing identity. Branch `feat/stable-signing`

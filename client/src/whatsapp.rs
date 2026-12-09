@@ -32,12 +32,13 @@ pub enum Net {
     WhatsApp,
     Instagram,
     Messenger,
+    Telegram,
 }
 
 impl Net {
-    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger];
+    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger, Net::Telegram];
     /// How many networks still knows. Everything sized by network uses it.
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 4;
 
     /// The network a number key picks in a list of accounts, counting from 1.
     pub fn numbered(key: char) -> Option<Net> {
@@ -45,7 +46,7 @@ impl Net {
         Net::ALL.get(n.checked_sub(1)?).copied()
     }
 
-    /// The sandbox its bridge runs in. All three need only their folder and port 443.
+    /// The sandbox its bridge runs in. Each needs only its folder and port 443.
     fn sandbox(self) -> &'static str {
         SANDBOX
     }
@@ -55,6 +56,7 @@ impl Net {
             Net::WhatsApp => "WhatsApp",
             Net::Instagram => "Instagram",
             Net::Messenger => "Messenger",
+            Net::Telegram => "Telegram",
         }
     }
 
@@ -64,6 +66,7 @@ impl Net {
             Net::WhatsApp => "whatsapp",
             Net::Instagram => "instagram",
             Net::Messenger => "messenger",
+            Net::Telegram => "telegram",
         }
     }
 
@@ -77,6 +80,7 @@ impl Net {
             Net::WhatsApp => "wa/",
             Net::Instagram => "ig/",
             Net::Messenger => "fb/",
+            Net::Telegram => "tg/",
         }
     }
 
@@ -86,6 +90,7 @@ impl Net {
             Net::WhatsApp => "",
             Net::Instagram => "ig ",
             Net::Messenger => "fb ",
+            Net::Telegram => "tg ",
         }
     }
 
@@ -95,11 +100,17 @@ impl Net {
             Net::WhatsApp => "wa",
             Net::Instagram => "ig",
             Net::Messenger => "fb",
+            Net::Telegram => "tg",
         }
     }
 
     /// Whether it is linked with a login copied from the browser, not with a code.
     pub fn copies_login(self) -> bool {
+        matches!(self, Net::Instagram | Net::Messenger)
+    }
+
+    /// Whether its session file goes once it is unlinked. WhatsApp keeps its file, and starts every time.
+    pub fn forgets_file(self) -> bool {
         self != Net::WhatsApp
     }
 
@@ -154,6 +165,8 @@ pub enum Note {
     Login(Option<String>),
     /// Messenger is waiting for the secure-storage PIN. The digits are not in this note.
     Pin,
+    /// Telegram is waiting for the two-step verification password, and whether the last one was wrong.
+    Password(bool),
     Linked,
     /// The network has to be linked before anything else.
     Unlinked,
@@ -194,6 +207,9 @@ enum Event {
 
 /// Runs the bridge until it has caught up. Returns how many events were new.
 pub fn run(net: Net, mode: Mode) -> Result<usize> {
+    if net == Net::Telegram && mode == Mode::Link {
+        bail!("Link Telegram in the still window: press w");
+    }
     let dir = folder(net)?;
     let Some(_only) = only_one(&dir)? else {
         bail!("still is already connected in another window; close it first");
@@ -255,8 +271,10 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
     if mode == Mode::Link {
         store.mark_all_seen(&format!("!{}", net.prefix()))?;
     }
-    if mode == Mode::Unlink && net.copies_login() {
+    if mode == Mode::Unlink && net.forgets_file() {
         std::fs::remove_file(dir.join("session.db"))?;
+    }
+    if mode == Mode::Unlink && net.copies_login() {
         println!("Also remove it at {}: Settings, Accounts Center, Password and security, Where you're logged in.", if net == Net::Messenger { "Facebook" } else { net.name() });
     }
     Ok(saved)
@@ -280,7 +298,7 @@ pub fn stay(net: Net, mode: Mode, asks: mpsc::Receiver<Ask>, say: &mut dyn FnMut
         unlinked |= matches!(note, Note::Unlinked);
         say(note);
     });
-    if unlinked && net.copies_login() {
+    if unlinked && net.forgets_file() {
         // Nothing is left in it, and without it still stops asking at every start.
         std::fs::remove_file(dir.join("session.db"))?;
     }
@@ -452,6 +470,7 @@ pub(crate) fn converse(
                 asking = linking && quiet.is_some();
                 say(Note::Pin);
             }
+            "password" => say(Note::Password(message["wrong"] == true)),
             "linked" => {
                 linking = true;
                 say(Note::Linked);
