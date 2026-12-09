@@ -166,7 +166,7 @@ func (b *bridge) newClient() (*telegram.Client, error) {
 		return b.feed.Handle(ctx, u)
 	})
 	return telegram.NewClient(id, hash, telegram.Options{
-		SessionStorage: b.saved, UpdateHandler: route, Device: device(), Resolver: only443{dcs.DefaultResolver()},
+		SessionStorage: b.saved, UpdateHandler: route, Device: device(), Resolver: only443{dcs.DefaultResolver()}, FileDCRegularOnly: true,
 	}), nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"still/pipe"
@@ -232,9 +233,11 @@ func (b *bridge) upload(ctx context.Context, client *telegram.Client, f *pipe.Fi
 	if name == "" {
 		name = "file"
 	}
-	uploaded, err := client.Uploader().FromBytes(ctx, name, f.Data)
+	// Through the main connection, which reaches Telegram on port 443 like everything else.
+	uploaded, err := uploader.NewUploader(client.API()).FromBytes(ctx, name, f.Data)
 	if err != nil {
-		return nil, failed(err)
+		// Nothing was sent yet, so nothing can have arrived.
+		return nil, errors.New("Not sent: the upload failed. Try again")
 	}
 	mime, _, _ := strings.Cut(strings.ToLower(f.Mime), ";")
 	if f.Image && (mime == "image/jpeg" || mime == "image/png") {

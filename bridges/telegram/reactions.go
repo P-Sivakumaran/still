@@ -16,15 +16,24 @@ func emojiOf(r tg.ReactionClass) string {
 }
 
 // whoReacted reads Telegram's summary of a message's reactions: one per person, and whether the
-// summary names everyone, so a missing name means that person took theirs back.
-func whoReacted(r *tg.MessageReactions, me int64) (now map[int64]string, complete, mineKnown bool) {
+// summary names everyone, so a missing name means that person took theirs back. other is the
+// person in a direct chat, where the counts alone say who reacted, or 0.
+func whoReacted(r *tg.MessageReactions, me, other int64) (now map[int64]string, complete, mineKnown bool) {
 	now = map[int64]string{}
-	total, mine := 0, ""
+	total, mine, theirs := 0, "", ""
 	for _, count := range r.Results {
 		total += count.Count
-		if _, chosen := count.GetChosenOrder(); chosen && mine == "" {
+		_, chosen := count.GetChosenOrder()
+		if chosen && mine == "" {
 			mine = emojiOf(count.Reaction)
 		}
+		if (count.Count > 1 || count.Count == 1 && !chosen) && theirs == "" {
+			theirs = emojiOf(count.Reaction)
+		}
+	}
+	if other != 0 && other != me && !r.Min {
+		now[me], now[other] = mine, theirs
+		return now, true, true
 	}
 	listed := 0
 	for _, recent := range r.RecentReactions {
@@ -55,7 +64,11 @@ func (b *bridge) reacted(ctx context.Context, room string, id int, r *tg.Message
 		return nil, err
 	}
 	me := b.own()
-	now, complete, mineKnown := whoReacted(r, me)
+	other := int64(0)
+	if kind, id, _ := parseRoom(room); kind == 'u' {
+		other = id
+	}
+	now, complete, mineKnown := whoReacted(r, me, other)
 	before, err := b.saved.reactions(ctx, room, id)
 	if err != nil {
 		return nil, err

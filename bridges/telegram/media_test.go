@@ -135,6 +135,26 @@ func TestReactionsChangeOnePersonAtATime(t *testing.T) {
 	}
 }
 
+func TestDirectChatReactionsNeedNoList(t *testing.T) {
+	b := testBridge(t)
+	ctx := b.ctx
+	room := "!tg/u7"
+	_ = b.saved.note(ctx, room, 1, 7)
+	theirs := &tg.MessageReactions{Results: []tg.ReactionCount{{Reaction: &tg.ReactionEmoji{Emoticon: "👍"}, Count: 1}}}
+	events, _ := b.reacted(ctx, room, 1, theirs, 1)
+	if len(events) != 1 || events[0]["sender"] != "@tg/7" || events[0]["content"].(object)["m.relates_to"].(object)["key"] != "👍" {
+		t.Fatal(events)
+	}
+	same := &tg.MessageReactions{Results: []tg.ReactionCount{{Reaction: &tg.ReactionEmoji{Emoticon: "👍"}, Count: 2}}}
+	same.Results[0].SetChosenOrder(1)
+	if events, _ = b.reacted(ctx, room, 1, same, 2); len(events) != 1 || events[0]["sender"] != "@tg/42" {
+		t.Fatal("both chose the same one", events)
+	}
+	if events, _ = b.reacted(ctx, room, 1, &tg.MessageReactions{}, 3); len(events) != 2 {
+		t.Fatal("both took theirs back", events)
+	}
+}
+
 func TestOnlyPort443IsUsed(t *testing.T) {
 	list := dcs.List{Options: []tg.DCOption{{ID: 2, Port: 443}, {ID: 2, Port: 80}, {ID: 2, Port: 5222, MediaOnly: true}}}
 	kept := trim(list)
