@@ -21,9 +21,19 @@ pub struct Shared {
     pub links: Vec<String>,
 }
 
-/// Whether text is a picture: 16 by 16 lowercase hex digits.
+/// The side of a picture kept as lowercase hex digits of light: 48 by 48, or 16 by 16 from before.
+pub fn face_side(levels: &str) -> Option<u32> {
+    let side = match levels.len() {
+        2304 => 48,
+        256 => 16,
+        _ => return None,
+    };
+    levels.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)).then_some(side)
+}
+
+/// Whether text is a picture.
 pub fn is_face(levels: &str) -> bool {
-    levels.len() == 256 && levels.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    face_side(levels).is_some()
 }
 
 /// Someone in the address book.

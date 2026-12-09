@@ -37,7 +37,7 @@ func TestOnlyAPersonsOwnChatGetsAFace(t *testing.T) {
 	}
 }
 
-func TestAPictureBecomesSixteenBySixteenLevels(t *testing.T) {
+func TestAPictureBecomesFortyEightByFortyEightLevels(t *testing.T) {
 	// Dark on the left, light on the right, and wider than tall: the middle square is kept.
 	picture := image.NewGray(image.Rect(0, 0, 96, 64))
 	for y := range 64 {
@@ -46,22 +46,22 @@ func TestAPictureBecomesSixteenBySixteenLevels(t *testing.T) {
 		}
 	}
 	out := levelsOf(picture)
-	if len(out) != 256 || strings.Trim(out, "0123456789abcdef") != "" {
+	if len(out) != faceSide*faceSide || strings.Trim(out, "0123456789abcdef") != "" {
 		t.Fatalf("levels %q", out)
 	}
-	row := out[:16]
-	if row[0] != '0' || row[15] != 'f' {
+	row := out[:faceSide]
+	if row[0] != '0' || row[faceSide-1] != 'f' {
 		t.Errorf("first row %q", row)
 	}
-	for i := 1; i < 16; i++ {
+	for i := 1; i < faceSide; i++ {
 		if row[i] < row[i-1] {
 			t.Errorf("not brighter to the right: %q", row)
 		}
 	}
-	if out[16:32] != row {
-		t.Errorf("rows differ: %q", out[16:32])
+	if out[faceSide:2*faceSide] != row {
+		t.Errorf("rows differ: %q", out[faceSide:2*faceSide])
 	}
-	if flat := levelsOf(image.NewGray(image.Rect(0, 0, 8, 8))); flat != strings.Repeat("8", 256) {
+	if flat := levelsOf(image.NewGray(image.Rect(0, 0, 8, 8))); flat != strings.Repeat("8", faceSide*faceSide) {
 		t.Errorf("a flat picture is grey, got %q", flat[:16])
 	}
 }

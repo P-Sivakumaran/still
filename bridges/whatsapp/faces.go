@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,9 +20,9 @@ import (
 	"still/pipe"
 )
 
-// A portrait is 16 by 16 levels of light, one hex digit each. Nothing else of a photo is kept.
+// A portrait is 48 by 48 levels of light, one hex digit each. Nothing else of a photo is kept.
 const (
-	faceSide    = 16
+	faceSide    = 48
 	mostFace    = 256 * 1024
 	mostAbout   = 140
 	facesAtOnce = 20
@@ -207,8 +208,8 @@ func decodeSmall(data []byte) (image.Image, error) {
 	return picture, err
 }
 
-// levels averages the middle square of a picture into 16 by 16 cells of brightness,
-// stretched so the darkest cell is 0 and the brightest is f.
+// levelsOf averages the middle square of a picture into 48 by 48 cells of brightness,
+// stretched so the darkest cells are 0 and the brightest are f.
 func levelsOf(picture image.Image) string {
 	bounds := picture.Bounds()
 	side := min(bounds.Dx(), bounds.Dy())
@@ -229,15 +230,15 @@ func levelsOf(picture image.Image) string {
 			light[cy*faceSide+cx] = sum / n
 		}
 	}
-	low, high := light[0], light[0]
-	for _, l := range light {
-		low, high = min(low, l), max(high, l)
-	}
+	// The darkest and lightest few cells are left out, so one bright spot does not grey the rest.
+	sorted := light
+	slices.Sort(sorted[:])
+	low, high := sorted[len(sorted)/50], sorted[len(sorted)-1-len(sorted)/50]
 	var out strings.Builder
 	for _, l := range light {
 		level := 8
 		if high > low {
-			level = int((l - low) / (high - low) * 15.999)
+			level = int(min(1, max(0, (l-low)/(high-low))) * 15.999)
 		}
 		out.WriteByte("0123456789abcdef"[level])
 	}
