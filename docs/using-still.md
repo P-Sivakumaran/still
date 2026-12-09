@@ -57,7 +57,16 @@ Links open in your browser when you click them. still never fetches a link to sh
 
 ## The address book
 
-Press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own. `enter` opens their chat, or starts one. `c` copies the number.
+Click **people** at the top of the chat list, or press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own.
+
+| Key | What it does |
+|---|---|
+| `/` | find someone by name, about line, or number. A local number like `0400 000 003` works too |
+| `enter` | open their chat, or start one |
+| `c` | copy their number |
+| `esc` | clear what you typed, then go back to the chats |
+
+The card also shows what you share: groups you are both in, the photos, videos, and files in your chat, and its newest links. Click a group to open it, or a link to open it in your browser.
 
 ## Hiding messages
 
