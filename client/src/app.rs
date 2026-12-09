@@ -450,6 +450,8 @@ pub struct App {
     wanted: HashSet<String>,
     /// What is being downloaded or decoded for the chat, by event id.
     fetching: HashSet<String>,
+    /// People whose face was asked for since still opened.
+    faced: HashSet<String>,
     /// Downloads whose message changed on the way. Their bytes are dropped and asked for again.
     outdated: HashSet<String>,
     /// The part of `fetching` whose bytes are here.
@@ -574,6 +576,7 @@ impl App {
             loads: Loads::Videos,
             wanted: HashSet::new(),
             fetching: HashSet::new(),
+            faced: HashSet::new(),
             outdated: HashSet::new(),
             decoding: HashSet::new(),
             decoded: mpsc::channel(),
@@ -1340,6 +1343,7 @@ impl App {
                 }
             }
         }
+        self.ask_faces();
         changed |= self.gather_wide() | self.signed_in();
         while let Ok((id, reel)) = self.decoded.1.try_recv() {
             self.fetching.remove(&id);
@@ -1422,6 +1426,12 @@ impl App {
             self.flip(Setting::Archive, &room)?;
         }
         self.chats.sort_by_key(|chat| !self.pinned.contains(&chat.room_id));
+        // Faces and names come in batches. The same person stays chosen.
+        if let Some(people) = self.people.as_mut() {
+            let chosen = people.list.get(people.at).map(|person| person.room_id.clone());
+            people.list = self.store.people()?;
+            people.at = chosen.and_then(|room| people.list.iter().position(|person| person.room_id == room)).unwrap_or(people.at).min(people.list.len().saturating_sub(1));
+        }
         self.nudge |= self.nudges && !first && !self.looking && self.unread() > before;
         if let Some(room) = self.open.clone() {
             if self.starting(&room) || self.chats.iter().any(|chat| chat.room_id == room) {
@@ -2319,6 +2329,25 @@ impl App {
         self.open_fresh(person.room_id, None)
     }
 
+    /// Asks for the pictures of the people on screen, once each, when the last look is a week old.
+    fn ask_faces(&mut self) {
+        let Some(people) = self.people.as_ref().filter(|_| self.links[Net::WhatsApp as usize].live) else { return };
+        let week_ago = now_ms() / 1000 - 7 * 24 * 60 * 60;
+        let shown = people.rows.iter().map(|&(_, index)| index).chain(Some(people.at));
+        let mut wanted: Vec<(String, String)> = shown
+            .filter_map(|index| people.list.get(index))
+            .filter(|person| Net::WhatsApp.owns(&person.room_id) && person.checked < week_ago && !self.faced.contains(&person.room_id))
+            .map(|person| (person.room_id.clone(), person.picture.clone()))
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        for (room, picture) in wanted {
+            if self.ask(&room, Ask::Face(json!({"id": room, "picture": picture}))) {
+                self.faced.insert(room);
+            }
+        }
+    }
+
     fn draw_people(&mut self, buf: &mut Buffer, area: Rect) {
         let look = self.theme();
         let Some(mut people) = self.people.take() else { return };
@@ -2356,7 +2385,8 @@ impl App {
                         put(buf, rows.x, y, "▌", 1, Style::new().fg(look.accent));
                     }
                 }
-                people::draw(buf, (rows.x + 2, y), (4, 2.min(rows.bottom() - y)), look, &person.room_id);
+                let face = if self.covered() { "" } else { person.levels.as_str() };
+                people::draw(buf, (rows.x + 2, y), (4, 2.min(rows.bottom() - y)), look, &person.room_id, face);
                 let room = usize::from(rows.width.saturating_sub(8));
                 let style = if chosen { Style::new().fg(look.text).add_modifier(Modifier::BOLD) } else { Style::new().fg(look.text) };
                 put(buf, rows.x + 7, y, &cut(&one_line(&person.name), room), room, style);
@@ -2383,7 +2413,8 @@ impl App {
         let (x, y) = (area.x + 2, area.y + 2);
         let beside = area.width >= 40;
         let side = if beside { 16 } else { 8 };
-        people::draw(buf, (x, y), (side, side / 2), look, &person.room_id);
+        let face = if self.covered() { "" } else { person.levels.as_str() };
+        people::draw(buf, (x, y), (side, side / 2), look, &person.room_id, face);
         let (left, room) = if beside { (x + side + 3, usize::from(area.right().saturating_sub(x + side + 4))) } else { (x, usize::from(area.width - 4)) };
         let top = if beside { y } else { y + side / 2 + 1 };
         put(buf, left, top, &cut(&one_line(&person.name), room), room, Style::new().fg(people::color(look, &person.room_id)).add_modifier(Modifier::BOLD));
@@ -2395,6 +2426,11 @@ impl App {
         };
         put(buf, left, top + 1, label, room, Style::new().fg(look.dim));
         let mut at = top + 3;
+        if !person.about.is_empty() {
+            let about = if self.covered() { hidden(person.about.width()) } else { person.about.clone() };
+            put(buf, left, at, &cut(&about, room), room, Style::new().fg(look.text).add_modifier(Modifier::ITALIC));
+            at += 2;
+        }
         if !person.phone.is_empty() {
             let phone = if self.covered() { hidden(person.phone.width()) } else { person.phone.clone() };
             put(buf, left, at, &phone, room, Style::new().fg(look.text));
@@ -4894,6 +4930,56 @@ mod tests {
         // Deleting the chat deletes the person too.
         app.store.erase("!wa/61400000002@s.whatsapp.net", false).unwrap();
         assert!(app.store.people().unwrap().iter().all(|person| person.name != "Bo Chen"));
+    }
+
+    #[test]
+    fn faces_are_asked_once_and_drawn_with_the_about_line() {
+        let (mut app, asks, _notes) = linked();
+        let people = json!([{"id": "!wa/61400000002@s.whatsapp.net", "name": "Bo", "phone": "+61400000002", "saved": true}]);
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "people": people})).unwrap();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        screen(&mut app, 90, 30);
+        app.tick().unwrap();
+        app.tick().unwrap();
+        let faces = || asks.try_iter().filter_map(|ask| if let Ask::Face(face) = ask { Some(face) } else { None }).collect::<Vec<_>>();
+        let asked = faces();
+        assert_eq!(asked.len(), 2, "Ann and Bo, once each: {asked:?}");
+        assert!(asked.contains(&json!({"id": "!wa/1@s.whatsapp.net", "picture": ""})), "{asked:?}");
+        // Ann's photo: dark on the left, light on the right.
+        let levels: String = (0..256).map(|i| if i % 16 < 8 { '0' } else { 'f' }).collect();
+        let faces_in = json!([
+            {"id": "!wa/1@s.whatsapp.net", "about": "out for lunch", "picture": "123", "levels": levels},
+            {"id": "!wa/61400000002@s.whatsapp.net", "about": "", "picture": "9", "levels": "not a picture"},
+            {"id": "!ig/5", "about": "not WhatsApp", "picture": "", "levels": ""},
+        ]);
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": faces_in})).unwrap();
+        app.reload().unwrap();
+        let book = app.store.people().unwrap();
+        let ann = book.iter().find(|person| person.name == "Ann").unwrap();
+        assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("out for lunch", "123", 256));
+        assert!(ann.checked > 0);
+        let bo = book.iter().find(|person| person.name == "Bo").unwrap();
+        assert!(bo.levels.is_empty() && bo.checked == 0, "a bad picture is not kept");
+        let shown = screen(&mut app, 90, 30);
+        assert!(shown.contains("out for lunch"), "{shown}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 90, 30).unwrap().save(format!("{path}/people-faces.png")).unwrap();
+        }
+        // Looked up just now, so not again.
+        app.tick().unwrap();
+        assert!(faces().is_empty());
+        // The same picture id only says it was checked. A new one with no levels changes nothing.
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "123"}]})).unwrap();
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "124"}]})).unwrap();
+        let ann = app.store.people().unwrap().into_iter().find(|person| person.name == "Ann").unwrap();
+        assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("back", "123", 256));
+        // A removed picture is gone.
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "", "levels": ""}]})).unwrap();
+        assert!(app.store.people().unwrap().iter().all(|person| person.levels.is_empty()));
+        // Deleting the chat deletes the face.
+        app.store.erase("!wa/1@s.whatsapp.net", false).unwrap();
+        app.store.import_bridge(&json!({"events": [], "rooms": {"!wa/1@s.whatsapp.net": "Ann"}})).unwrap();
+        assert!(app.store.people().unwrap().iter().all(|person| person.about.is_empty()));
     }
 
     #[test]

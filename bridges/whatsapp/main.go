@@ -108,6 +108,7 @@ func run(mode, dir string) error {
 	go pipe.Serve(b.send)
 	go b.tellRead()
 	go b.resendHistory()
+	go b.faces()
 	for item := range codes {
 		switch item.Event {
 		case "code":
@@ -249,6 +250,12 @@ func (b *bridge) handle(evt any) bool {
 		}
 	case *events.MediaRetry:
 		b.answerRetry(evt)
+	case *events.Picture:
+		askFace(b.canonical(evt.JID))
+	case *events.UserAbout:
+		if person := b.canonical(evt.JID); person.Server == types.DefaultUserServer || person.Server == types.HiddenUserServer {
+			go pipe.Deliver(object{"events": []object{}, "rooms": object{}, "faces": []object{{"id": roomID(person), "about": aboutLine(evt.Status)}}, "aliases": b.newAliases(), "me": b.me()})
+		}
 	case *events.UndecryptableMessage:
 		b.deliver([]object{missed(evt, b)}, nil)
 	case *events.Disconnected:
