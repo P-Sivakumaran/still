@@ -9,6 +9,18 @@ use std::fs;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// What you have in common with someone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shared {
+    /// Groups they wrote in, newest first, by id and name.
+    pub groups: Vec<(String, String)>,
+    pub photos: i64,
+    pub videos: i64,
+    pub files: i64,
+    /// Links from your chat with them, newest first.
+    pub links: Vec<String>,
+}
+
 /// Whether text is a picture: 16 by 16 lowercase hex digits.
 pub fn is_face(levels: &str) -> bool {
     levels.len() == 256 && levels.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -392,6 +404,41 @@ impl Store {
             }
         }
         Ok(hits)
+    }
+
+    /// The groups someone writes in, and the media and links in your chat with them.
+    pub fn shared(&self, room_id: &str, most: usize) -> Result<Shared> {
+        let sender = crate::people::sender_of(room_id);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT e.room_id, coalesce(r.name, e.room_id) FROM events e LEFT JOIN rooms r USING (room_id)
+             WHERE e.room_id LIKE '%@g.us' AND json_extract(e.raw, '$.sender') = ?1
+             GROUP BY e.room_id ORDER BY max(e.position) DESC LIMIT ?2",
+        )?;
+        let groups = stmt.query_map((&sender, most as i64), |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let count = |kind: &str| -> Result<i64> {
+            Ok(self.conn.query_row(
+                "SELECT count(*) FROM events WHERE room_id = ?1 AND json_extract(raw, '$.type') = 'm.room.message' AND json_extract(raw, '$.content.msgtype') = ?2",
+                (room_id, kind),
+                |row| row.get(0),
+            )?)
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT json_extract(raw, '$.content.body') FROM events
+             WHERE room_id = ?1 AND json_extract(raw, '$.type') = 'm.room.message' AND instr(raw, 'http') ORDER BY position DESC, rowid DESC",
+        )?;
+        let mut links: Vec<String> = Vec::new();
+        let mut rows = stmt.query([room_id])?;
+        while let Some(row) = rows.next()? {
+            for link in crate::links::find(&row.get::<_, Option<String>>(0)?.unwrap_or_default()) {
+                if links.len() < most && !links.contains(&link) {
+                    links.push(link);
+                }
+            }
+            if links.len() == most {
+                break;
+            }
+        }
+        Ok(Shared { groups, photos: count("m.image")?, videos: count("m.video")?, files: count("m.file")?, links })
     }
 
     /// How many events a chat has, counting edits and reactions.
@@ -850,6 +897,31 @@ fn restrict_file(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_you_share_with_someone_comes_from_their_messages() {
+        let mut store = Store::in_memory().unwrap();
+        let ann = "!wa/1@s.whatsapp.net";
+        let message = |id: &str, room: &str, sender: &str, ts: i64, content: Value| {
+            serde_json::json!({"type": "m.room.message", "event_id": id, "room_id": room, "sender": sender, "origin_server_ts": ts, "content": content})
+        };
+        let text = |body: &str| serde_json::json!({"msgtype": "m.text", "body": body});
+        let events = serde_json::json!([
+            message("$1", ann, "@wa/1@s.whatsapp.net", 1, serde_json::json!({"msgtype": "m.image", "body": "pic"})),
+            message("$2", ann, "@wa/9", 2, serde_json::json!({"msgtype": "m.file", "body": "menu.pdf"})),
+            message("$3", ann, "@wa/1@s.whatsapp.net", 3, text("see https://example.com/a and https://example.com/b")),
+            message("$4", ann, "@wa/9", 4, text("again https://example.com/a")),
+            message("$5", "!wa/77@g.us", "@wa/1@s.whatsapp.net", 5, text("hi all")),
+            message("$6", "!wa/88@g.us", "@wa/1@s.whatsapp.net", 6, text("me too")),
+            message("$7", "!wa/99@g.us", "@wa/2@s.whatsapp.net", 7, text("not ann")),
+        ]);
+        store.import_bridge(&serde_json::json!({"events": events, "rooms": {"!wa/77@g.us": "Book club"}})).unwrap();
+        let shared = store.shared(ann, 5).unwrap();
+        assert_eq!(shared.groups, vec![("!wa/88@g.us".to_string(), "!wa/88@g.us".to_string()), ("!wa/77@g.us".to_string(), "Book club".to_string())]);
+        assert_eq!((shared.photos, shared.videos, shared.files), (1, 0, 1));
+        assert_eq!(shared.links, vec!["https://example.com/a".to_string(), "https://example.com/b".to_string()]);
+        assert_eq!(store.shared(ann, 1).unwrap().groups.len(), 1);
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn scratch(name: &str) -> std::path::PathBuf {

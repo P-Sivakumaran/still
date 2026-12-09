@@ -14,7 +14,7 @@ use crate::preview;
 use crate::reel::{self, Film, Reel};
 use crate::private::printable;
 use crate::people;
-use crate::store::{Hit, Person, Reach, Readers, Store, Summary, CHAT_WINDOW};
+use crate::store::{Hit, Person, Reach, Readers, Shared, Store, Summary, CHAT_WINDOW};
 use crate::theme::{self, Theme, THEMES};
 use crate::helper::SignIn;
 use crate::links;
@@ -85,7 +85,15 @@ const EXPIRY_CHECK: Duration = Duration::from_secs(30);
 
 /// The address book's state.
 struct People {
+    /// Everyone, and below, those that match what was typed after `/`.
+    all: Vec<Person>,
     list: Vec<Person>,
+    filter: String,
+    typing: bool,
+    /// What the chosen person shares with you, worked out once per person.
+    shared: Option<(String, Shared)>,
+    /// Set when drawn: the groups and links on the card, and where a click lands.
+    spots: Vec<(Choice, Target)>,
     at: usize,
     top: usize,
     /// On a narrow screen, the card covers the list.
@@ -94,6 +102,37 @@ struct People {
     wide: bool,
     /// Set when drawn: the first line of each person shown, and who it is.
     rows: Vec<(u16, usize)>,
+}
+
+/// Where a click on the card goes.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Chat(String),
+    Link(String),
+}
+
+impl People {
+    /// Keeps those that match the filter by name, number, or about line, and the same person chosen.
+    fn refilter(&mut self) {
+        let chosen = self.list.get(self.at).map(|person| person.room_id.clone());
+        let words = self.filter.to_lowercase();
+        // A number is matched by its digits, however it is spaced, with or without the 0 a local number starts with.
+        let number = words.chars().all(|c| c.is_ascii_digit() || c == '+' || c == ' ');
+        let digits: String = words.chars().filter(char::is_ascii_digit).collect();
+        self.list = self
+            .all
+            .iter()
+            .filter(|person| {
+                words.is_empty()
+                    || person.name.to_lowercase().contains(&words)
+                    || person.about.to_lowercase().contains(&words)
+                    || (number && !digits.is_empty() && person.phone.contains(digits.strip_prefix('0').unwrap_or(&digits)))
+            })
+            .cloned()
+            .collect();
+        self.at = chosen.and_then(|room| self.list.iter().position(|person| person.room_id == room)).unwrap_or(0);
+        self.top = self.top.min(self.at);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1430,9 +1469,9 @@ impl App {
         self.chats.sort_by_key(|chat| !self.pinned.contains(&chat.room_id));
         // Faces and names come in batches. The same person stays chosen.
         if let Some(people) = self.people.as_mut() {
-            let chosen = people.list.get(people.at).map(|person| person.room_id.clone());
-            people.list = self.store.people()?;
-            people.at = chosen.and_then(|room| people.list.iter().position(|person| person.room_id == room)).unwrap_or(people.at).min(people.list.len().saturating_sub(1));
+            people.all = self.store.people()?;
+            people.shared = None;
+            people.refilter();
         }
         self.nudge |= self.nudges && !first && !self.looking && self.unread() > before;
         if let Some(room) = self.open.clone() {
@@ -2272,14 +2311,48 @@ impl App {
         self.rest();
         let list = self.store.people()?;
         let at = self.open.as_ref().and_then(|room| list.iter().position(|person| &person.room_id == room)).unwrap_or(0);
-        self.people = Some(People { list, at, top: 0, card: false, wide: true, rows: Vec::new() });
+        self.people = Some(People {
+            all: list.clone(),
+            list,
+            filter: String::new(),
+            typing: false,
+            shared: None,
+            spots: Vec::new(),
+            at,
+            top: 0,
+            card: false,
+            wide: true,
+            rows: Vec::new(),
+        });
         Ok(())
     }
 
     fn people_key(&mut self, key: Key) -> Result<()> {
         let Some(people) = self.people.as_mut() else { return Ok(()) };
         let last = people.list.len().saturating_sub(1);
+        if people.typing {
+            match key {
+                Key::Char(c) => people.filter.push(c),
+                Key::Backspace => drop(people.filter.pop()),
+                Key::Esc => {
+                    people.filter.clear();
+                    people.typing = false;
+                }
+                Key::Enter | Key::Down => people.typing = false,
+                _ => return Ok(()),
+            }
+            people.refilter();
+            return Ok(());
+        }
         match key {
+            Key::Char('/') => {
+                people.typing = true;
+                people.card = false;
+            }
+            Key::Esc if !people.filter.is_empty() && !people.card => {
+                people.filter.clear();
+                people.refilter();
+            }
             Key::Up | Key::Char('k') => people.at = people.at.saturating_sub(1),
             Key::Down | Key::Char('j') => people.at = (people.at + 1).min(last),
             Key::Enter if !people.wide && !people.card && !people.list.is_empty() => people.card = true,
@@ -2308,6 +2381,20 @@ impl App {
             return self.key(key, Mods::default()).map(drop);
         }
         let Some(people) = self.people.as_mut() else { return Ok(()) };
+        if let Some(target) = people.spots.iter().find(|(spot, _)| y == spot.y && (spot.x..spot.x + spot.w).contains(&x)).map(|(_, target)| target.clone()) {
+            match target {
+                Target::Chat(room) => {
+                    self.people = None;
+                    self.show(room)?;
+                    self.pane = Pane::Thread;
+                }
+                Target::Link(link) => {
+                    links::open(&link)?;
+                    self.status = "opened in your browser".to_string();
+                }
+            }
+            return Ok(());
+        }
         if people.wide && x >= LIST_W {
             return Ok(());
         }
@@ -2366,13 +2453,33 @@ impl App {
             (area, Rect::ZERO)
         };
         people.rows.clear();
+        people.spots.clear();
         if !list.is_empty() {
+            let back = "< chats";
+            put(buf, list.x, list.y, back, back.len(), Style::new().fg(look.dim));
+            self.buttons.push((Choice { x: list.x, y: list.y, w: back.len() as u16, key: Key::Esc }, None));
             let title = " people ";
-            put(buf, list.x, list.y, title, title.len(), Style::new().fg(look.on_accent).bg(look.accent).add_modifier(Modifier::BOLD));
-            let count = people.list.len().to_string();
-            put(buf, list.x + title.len() as u16 + 1, list.y, &count, count.len(), Style::new().fg(look.dim));
+            let title_x = list.x + back.len() as u16 + 1;
+            put(buf, title_x, list.y, title, title.len(), Style::new().fg(look.on_accent).bg(look.accent).add_modifier(Modifier::BOLD));
+            let after = title_x + title.len() as u16 + 1;
+            let room = usize::from(list.right().saturating_sub(after));
+            if people.typing || !people.filter.is_empty() {
+                let shown = format!("/{}{}", one_line(&people.filter), if people.typing { "_" } else { "" });
+                put(buf, after, list.y, &cut(&shown, room), room, Style::new().fg(look.accent));
+            } else {
+                let count = people.list.len().to_string();
+                put(buf, after, list.y, &count, room, Style::new().fg(look.dim));
+                let find = "/ find";
+                if usize::from(after) + count.len() + 2 + find.len() <= usize::from(list.right()) {
+                    let find_x = list.right() - find.len() as u16 - 1;
+                    put(buf, find_x, list.y, find, find.len(), Style::new().fg(look.dim));
+                    self.buttons.push((Choice { x: find_x, y: list.y, w: find.len() as u16, key: Key::Char('/') }, None));
+                }
+            }
             let rows = Rect { y: list.y + 2, height: list.height.saturating_sub(2), ..list };
-            if people.list.is_empty() {
+            if people.list.is_empty() && !people.all.is_empty() {
+                put(buf, rows.x + 1, rows.y, "no one matches", usize::from(rows.width) - 1, Style::new().fg(look.dim));
+            } else if people.list.is_empty() {
                 for (y, line) in (rows.y..rows.bottom()).zip(["no people yet", "", "they come from your", "WhatsApp contacts"]) {
                     put(buf, rows.x + 1, y, line, usize::from(rows.width) - 1, Style::new().fg(look.dim));
                 }
@@ -2405,13 +2512,65 @@ impl App {
             }
         }
         if let Some(person) = people.list.get(people.at).filter(|_| card.width >= 24 && card.height >= 10) {
-            self.draw_card(buf, card, person, people.wide);
+            if people.shared.as_ref().is_none_or(|(room, _)| room != &person.room_id) {
+                let shared = self.store.shared(&person.room_id, 4).unwrap_or_default();
+                people.shared = Some((person.room_id.clone(), shared));
+            }
+            let below = self.draw_card(buf, card, person, people.wide);
+            if let Some((_, shared)) = &people.shared {
+                people.spots = self.draw_shared(buf, card, below, shared);
+            }
         }
         self.people = Some(people);
     }
 
-    /// One person: their picture, name, number, and what you can do.
-    fn draw_card(&mut self, buf: &mut Buffer, area: Rect, person: &Person, wide: bool) {
+    /// What you share with the person on the card: groups, media, and links, from row `y` down.
+    fn draw_shared(&mut self, buf: &mut Buffer, area: Rect, y: u16, shared: &Shared) -> Vec<(Choice, Target)> {
+        let look = self.theme();
+        let (x, room) = (area.x + 2, usize::from(area.width.saturating_sub(4)));
+        let mut spots = Vec::new();
+        let mut at = y;
+        let mut line = |text: &str, style: Style, target: Option<Target>, at: &mut u16| {
+            if *at >= area.bottom() {
+                return;
+            }
+            let shown = cut(text, room);
+            put(buf, x, *at, &shown, room, style);
+            if let Some(target) = target {
+                spots.push((Choice { x, y: *at, w: shown.width() as u16, key: Key::Enter }, target));
+            }
+            *at += 1;
+        };
+        let head = Style::new().fg(look.dim);
+        if !shared.groups.is_empty() {
+            line("groups together", head, None, &mut at);
+            for (room_id, name) in &shared.groups {
+                line(&one_line(name), Style::new().fg(look.text), Some(Target::Chat(room_id.clone())), &mut at);
+            }
+            at += 1;
+        }
+        let counts: Vec<String> = [(shared.photos, "photo"), (shared.videos, "video"), (shared.files, "file")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+            .collect();
+        if !counts.is_empty() {
+            line("shared in your chat", head, None, &mut at);
+            line(&counts.join("   "), Style::new().fg(look.text), None, &mut at);
+            at += 1;
+        }
+        if !shared.links.is_empty() {
+            line("links", head, None, &mut at);
+            for link in &shared.links {
+                let shown = if self.covered() { hidden(link.width()) } else { link.clone() };
+                line(&shown, Style::new().fg(look.accent), Some(Target::Link(link.clone())), &mut at);
+            }
+        }
+        spots
+    }
+
+    /// One person: their picture, name, number, and what you can do. Returns the first free row below.
+    fn draw_card(&mut self, buf: &mut Buffer, area: Rect, person: &Person, wide: bool) -> u16 {
         let look = self.theme();
         let (x, y) = (area.x + 2, area.y + 2);
         let beside = area.width >= 40;
@@ -2447,7 +2606,7 @@ impl App {
         let open = if self.chats.iter().any(|chat| chat.room_id == person.room_id) { "enter open chat" } else { "enter start a chat" };
         let open_y = if beside { at.max(y + side / 2 + 1) } else { at };
         if open_y >= area.bottom() {
-            return;
+            return area.bottom();
         }
         put(buf, left, open_y, open, room, Style::new().fg(look.accent));
         self.buttons.push((Choice { x: left, y: open_y, w: open.len() as u16, key: Key::Char('o') }, None));
@@ -2455,7 +2614,9 @@ impl App {
             let back = "esc list";
             put(buf, left, open_y + 1, back, room, Style::new().fg(look.dim));
             self.buttons.push((Choice { x: left, y: open_y + 1, w: back.len() as u16, key: Key::Esc }, None));
+            return open_y + 3;
         }
+        open_y + 2
     }
 
     fn open_fresh(&mut self, room: String, secret: Option<bool>) -> Result<()> {
@@ -2668,6 +2829,7 @@ impl App {
             || self.settings.is_some()
             || self.history_pin.is_some()
             || self.beginning.is_some()
+            || self.people.is_some()
             || self.recording.is_some()
             || self.speaker.playing()
             || self.video.is_some()
@@ -3989,7 +4151,8 @@ impl App {
             (true, _, _, _, _, _, false) => "left/right more   s save   esc close ",
             (_, true, _, _, _, _, _) => "esc cancel ",
             _ if self.settings.is_some() => if short { "enter  esc " } else { "arrows move   enter change   esc done " },
-            _ if self.people.is_some() => if short { "enter  c  esc " } else { "enter open chat   c copy number   esc chats " },
+            _ if self.people.as_ref().is_some_and(|people| people.typing) => if short { "enter  esc " } else { "type a name or number   enter done   esc clear " },
+            _ if self.people.is_some() => if short { "enter  /  c  esc " } else { "enter open chat   / find   c copy number   esc chats " },
             (_, _, true, _, _, _, true) => "enter  esc ",
             (_, _, true, _, _, _, false) => "enter send   esc stop ",
             (_, _, _, true, _, _, true) => "enter  esc ",
@@ -5012,6 +5175,67 @@ mod tests {
             app.click(x, y).unwrap();
             assert!(app.people.is_some(), "{width} by {height}");
         }
+    }
+
+    #[test]
+    fn the_address_book_closes_with_esc_and_finds_people() {
+        let (mut app, _asks, _notes) = linked();
+        let people = json!([
+            {"id": "!wa/61400000002@s.whatsapp.net", "name": "Bo Chen", "phone": "+61400000002", "saved": true},
+            {"id": "!wa/61400000003@s.whatsapp.net", "name": "Cy", "phone": "+61400000003", "saved": true},
+        ]);
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "people": people})).unwrap();
+        app.key(Key::Esc, Mods::default()).unwrap();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        // In the panel and the window, esc closes the book instead of the panel.
+        assert!(!app.menu_esc().unwrap());
+        assert!(app.people.is_none());
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        press(&mut app, &[Key::Char('/'), Key::Char('c'), Key::Char('h')]);
+        let shown = screen(&mut app, 90, 30);
+        assert!(shown.contains("/ch_") && shown.contains("Bo Chen") && !shown.contains("Cy"), "{shown}");
+        // A number matches by its digits.
+        press(&mut app, &[Key::Esc, Key::Char('/')]);
+        for c in "0400 0000 03".chars() {
+            app.key(Key::Char(c), Mods::default()).unwrap();
+        }
+        let shown = screen(&mut app, 90, 30);
+        assert!(shown.contains("Cy") && !shown.contains("Bo Chen"), "{shown}");
+        press(&mut app, &[Key::Char('z'), Key::Char('z')]);
+        assert!(screen(&mut app, 90, 30).contains("no one matches"));
+        // Esc clears the words, then a second esc leaves. A click on "< chats" does too.
+        press(&mut app, &[Key::Esc]);
+        assert!(app.people.as_ref().is_some_and(|people| people.filter.is_empty() && people.list.len() == 3));
+        screen(&mut app, 90, 30);
+        let back = app.buttons.iter().find(|(spot, _)| spot.key == Key::Esc).map(|(spot, _)| (spot.x, spot.y)).unwrap();
+        app.click(back.0, back.1).unwrap();
+        assert!(app.people.is_none());
+    }
+
+    #[test]
+    fn the_card_shows_groups_media_and_links_you_share() {
+        let (mut app, _asks, _notes) = linked();
+        let event = |id: &str, room: &str, sender: &str, content: Value| {
+            json!({"type": "m.room.message", "event_id": id, "room_id": room, "sender": sender, "origin_server_ts": now_ms(), "content": content})
+        };
+        let events = json!([
+            event("$wa/1/L", "!wa/1@s.whatsapp.net", "@wa/1@s.whatsapp.net", json!({"msgtype": "m.text", "body": "look https://example.com/trail"})),
+            event("$wa/77/G", "!wa/77@g.us", "@wa/1@s.whatsapp.net", json!({"msgtype": "m.text", "body": "count me in"})),
+        ]);
+        app.store.import_bridge(&json!({"events": events, "rooms": {"!wa/77@g.us": "Climbing"}})).unwrap();
+        app.reload().unwrap();
+        app.key(Key::Esc, Mods::default()).unwrap();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        let shown = screen(&mut app, 100, 40);
+        assert!(shown.contains("groups together") && shown.contains("Climbing"), "{shown}");
+        assert!(shown.contains("1 file") && shown.contains("https://example.com/trail"), "{shown}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 100, 40).unwrap().save(format!("{path}/person-shared.png")).unwrap();
+        }
+        let group = app.people.as_ref().unwrap().spots.iter().find(|(_, target)| matches!(target, Target::Chat(_))).map(|(spot, _)| (spot.x, spot.y)).unwrap();
+        app.click(group.0, group.1).unwrap();
+        assert_eq!(app.open.as_deref(), Some("!wa/77@g.us"));
+        assert!(app.people.is_none());
     }
 
     #[test]
