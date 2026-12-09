@@ -17,9 +17,7 @@
   <a href="https://liberapay.com/YOUR_LIBERAPAY_NAME"><img src="https://img.shields.io/badge/Liberapay-support-f0c448?style=flat-square&logo=liberapay&labelColor=100e0a" alt="Liberapay"></a>
 -->
 
-still is a chat app for WhatsApp, Instagram, and Messenger, drawn in pixels. It runs in the Mac menu bar, in a window, or in a terminal.
-
-It talks to each network directly from your Mac. There is no server of ours, no account to make, and no tracking. It can't show people that you're typing, and it sends no read receipts unless you turn them on for WhatsApp.
+WhatsApp, Instagram, and Messenger, drawn in pixels. It runs in the Mac menu bar, window, or terminal.
 
 ![One window in six themes](docs/images/themes.png)
 
