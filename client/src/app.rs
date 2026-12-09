@@ -37,6 +37,8 @@ pub use settings::Wish;
 use settings::{Row as Setting, Settings};
 
 const LIST_W: u16 = 32;
+/// How long before a face that never came is asked for again.
+const FACE_AGAIN: Duration = Duration::from_secs(10 * 60);
 /// Below this width only one pane fits.
 const TWO_PANES: u16 = 72;
 const TEXT_MAX: usize = 80;
@@ -489,8 +491,8 @@ pub struct App {
     wanted: HashSet<String>,
     /// What is being downloaded or decoded for the chat, by event id.
     fetching: HashSet<String>,
-    /// People whose face was asked for since still opened.
-    faced: HashSet<String>,
+    /// People whose face was asked for, and when. An ask that got no answer is tried again later.
+    faced: HashMap<String, Instant>,
     /// Downloads whose message changed on the way. Their bytes are dropped and asked for again.
     outdated: HashSet<String>,
     /// The part of `fetching` whose bytes are here.
@@ -615,7 +617,7 @@ impl App {
             loads: Loads::Videos,
             wanted: HashSet::new(),
             fetching: HashSet::new(),
-            faced: HashSet::new(),
+            faced: HashMap::new(),
             outdated: HashSet::new(),
             decoding: HashSet::new(),
             decoded: mpsc::channel(),
@@ -2423,14 +2425,15 @@ impl App {
         let shown = people.rows.iter().map(|&(_, index)| index).chain(Some(people.at));
         let mut wanted: Vec<(String, String)> = shown
             .filter_map(|index| people.list.get(index))
-            .filter(|person| Net::WhatsApp.owns(&person.room_id) && person.checked < week_ago && !self.faced.contains(&person.room_id))
+            .filter(|person| Net::WhatsApp.owns(&person.room_id) && person.checked < week_ago)
+            .filter(|person| self.faced.get(&person.room_id).is_none_or(|asked| asked.elapsed() >= FACE_AGAIN))
             .map(|person| (person.room_id.clone(), person.picture.clone()))
             .collect();
         wanted.sort();
         wanted.dedup();
         for (room, picture) in wanted {
             if self.ask(&room, Ask::Face(json!({"id": room, "picture": picture}))) {
-                self.faced.insert(room);
+                self.faced.insert(room, Instant::now());
             }
         }
     }
@@ -5148,6 +5151,10 @@ mod tests {
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/61400000002@s.whatsapp.net", "about": "", "picture": "77", "levels": ""}]})).unwrap();
         let bo = app.store.people().unwrap().into_iter().find(|person| person.name == "Bo").unwrap();
         assert!(bo.picture == "77" && bo.levels.is_empty() && bo.checked > 0, "{bo:?}");
+                // An answer with no about line keeps the one there.
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "picture": "123"}]})).unwrap();
+        let ann = app.store.people().unwrap().into_iter().find(|person| person.name == "Ann").unwrap();
+        assert_eq!(ann.about, "back");
                 // A removed picture is gone.
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "", "levels": ""}]})).unwrap();
         assert!(app.store.people().unwrap().iter().all(|person| person.levels.is_empty()));

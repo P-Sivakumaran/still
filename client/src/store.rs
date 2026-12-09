@@ -119,7 +119,9 @@ const BRIDGE_TABLES: &str = "CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIM
         seen INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (room_id, person)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS people (room_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, saved INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS faces (room_id TEXT PRIMARY KEY, about TEXT NOT NULL, picture TEXT NOT NULL, levels TEXT NOT NULL, checked INTEGER NOT NULL);
-    INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);";
+    INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+    DELETE FROM faces WHERE levels = '' AND NOT EXISTS (SELECT 1 FROM settings WHERE name = 'faces-asked-directly');
+    INSERT OR IGNORE INTO settings VALUES ('faces-asked-directly', 'yes');";
 
 /// What a person chose about one chat. Each is kept as a setting that ends with the chat's id.
 pub const CHOICES: [&str; 3] = ["mute:", "pin:", "archive:"];
@@ -508,12 +510,11 @@ impl Store {
             if !room_id.starts_with("!wa/") {
                 continue;
             }
-            let about: String = face["about"].as_str().map(printable).unwrap_or_default().chars().take(140).collect();
-            tx.execute(
-                "INSERT INTO faces (room_id, about, picture, levels, checked) VALUES (?1, ?2, '', '', 0)
-                 ON CONFLICT(room_id) DO UPDATE SET about = excluded.about",
-                (room_id, about),
-            )?;
+            tx.execute("INSERT OR IGNORE INTO faces (room_id, about, picture, levels, checked) VALUES (?1, '', '', '', 0)", [room_id])?;
+            if let Some(about) = face["about"].as_str() {
+                let about: String = printable(about).chars().take(140).collect();
+                tx.execute("UPDATE faces SET about = ?2 WHERE room_id = ?1", (room_id, about))?;
+            }
             let Some(picture) = face["picture"].as_str().filter(|id| id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())) else { continue };
             match face["levels"].as_str() {
                 // A picture id with no levels is a picture hidden from you: the pattern shows, and the id is remembered.
