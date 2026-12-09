@@ -6,7 +6,8 @@ use crate::private;
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use base64::Engine;
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -322,6 +323,22 @@ impl Drop for Stop {
 }
 
 /// `quiet` is the silence that ends a sync. With none, it runs until the bridge stops.
+/// The bridge has no key for media that came with history. The phone sends that part of
+/// the chat again, keys and all, when asked about the next message. Once per chat per run.
+fn ask_again(net: Net, store: &Store, input: &mut impl Write, asked: &mut HashSet<String>, message: &Value) -> Result<String> {
+    let said = private::printable(message["error"].as_str().unwrap_or("No file came"));
+    let id = message["id"].as_str().unwrap_or("");
+    if net != Net::WhatsApp || !said.starts_with("still has no key") {
+        return Ok(said);
+    }
+    let Some((room, next, ts, mine)) = store.after(id)? else { return Ok(said) };
+    let Some(next) = next.rsplit('/').next().filter(|next| !next.is_empty()) else { return Ok(said) };
+    if asked.insert(room.clone()) {
+        writeln!(input, "resend {}", json!({"chat": room, "id": next, "ts": ts, "from_me": mine}))?;
+    }
+    Ok("asked your phone to send this again. try again in a minute".to_string())
+}
+
 pub(crate) fn converse(
     net: Net,
     mut command: Command,
@@ -353,6 +370,7 @@ pub(crate) fn converse(
         }
     });
     let mut saved = 0;
+    let mut asked_again = HashSet::new();
     let mut settled = None;
     let mut linking = false;
     let mut silent = Duration::ZERO;
@@ -446,14 +464,14 @@ pub(crate) fn converse(
             "photo" => {
                 let photo = match message["data"].as_str() {
                     Some(data) => open_photo(data).map_err(|_| "This photo is not a picture still can read".to_string()),
-                    None => Err(private::printable(message["error"].as_str().unwrap_or("No photo came"))),
+                    None => Err(ask_again(net, store, &mut input, &mut asked_again, &message)?),
                 };
                 say(Note::Photo(message["id"].as_str().unwrap_or("").to_string(), photo));
             }
             "file" => {
                 let file = match message["data"].as_str() {
                     Some(data) => base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "The file is damaged".to_string()),
-                    None => Err(private::printable(message["error"].as_str().unwrap_or("No file came"))),
+                    None => Err(ask_again(net, store, &mut input, &mut asked_again, &message)?),
                 };
                 say(Note::File(message["id"].as_str().unwrap_or("").to_string(), file));
             }
@@ -567,4 +585,29 @@ mod tests {
         assert!(!run("/usr/bin/nc", &["-z", "-w", "1", "127.0.0.1", &port]), "a port other than 443 was reachable");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn media_with_no_key_asks_the_phone_for_that_part_of_the_chat_once() {
+        let mut store = Store::in_memory().unwrap();
+        let event = |id: &str, sender: &str, ts: i64| json!({"type": "m.room.message", "event_id": id, "room_id": "!wa/1@s.whatsapp.net", "sender": sender, "origin_server_ts": ts, "content": {"msgtype": "m.text", "body": "x"}});
+        let events = [event("$wa/1@s.whatsapp.net/OLD", "@wa/1@s.whatsapp.net", 1000), event("$wa/1@s.whatsapp.net/NEXT", "@wa/9@s.whatsapp.net", 2000)];
+        store.import_bridge(&json!({"events": events, "me": "@wa/9@s.whatsapp.net"})).unwrap();
+        let no_key = json!({"type": "photo", "id": "$wa/1@s.whatsapp.net/OLD", "error": "still has no key for this one. Open it on your phone"});
+        let (mut input, mut asked) = (Vec::new(), HashSet::new());
+        let said = ask_again(Net::WhatsApp, &store, &mut input, &mut asked, &no_key).unwrap();
+        assert!(said.starts_with("asked your phone"), "{said}");
+        let line = String::from_utf8(input.clone()).unwrap();
+        let sent: Value = serde_json::from_str(line.strip_prefix("resend ").unwrap().trim()).unwrap();
+        assert_eq!(sent, json!({"chat": "!wa/1@s.whatsapp.net", "id": "NEXT", "ts": 2000, "from_me": true}));
+        ask_again(Net::WhatsApp, &store, &mut input, &mut asked, &no_key).unwrap();
+        assert_eq!(String::from_utf8(input.clone()).unwrap(), line, "once per chat");
+        // The newest message has nothing after it to ask about.
+        let newest = json!({"id": "$wa/1@s.whatsapp.net/NEXT", "error": "still has no key for this one. Open it on your phone"});
+        assert!(ask_again(Net::WhatsApp, &store, &mut Vec::new(), &mut HashSet::new(), &newest).unwrap().starts_with("still has no key"));
+        let gone = json!({"id": "$wa/1@s.whatsapp.net/OLD", "error": "WhatsApp no longer has this. Open it on your phone"});
+        let mut quiet = Vec::new();
+        assert!(ask_again(Net::WhatsApp, &store, &mut quiet, &mut HashSet::new(), &gone).unwrap().starts_with("WhatsApp no longer"));
+        assert!(quiet.is_empty());
+    }
+
 }

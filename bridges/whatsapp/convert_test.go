@@ -157,3 +157,21 @@ func TestAPersonCardShowsANumberOnlyWhenWhatsAppGaveOne(t *testing.T) {
 		t.Fatal("a group became a person")
 	}
 }
+
+func TestOnlyAPlainRequestForHistoryIsSent(t *testing.T) {
+	info, ok := parseResending(`{"chat":"!wa/61400000001@s.whatsapp.net","id":"3EB0ABC","ts":1733700000000,"from_me":true}`)
+	if !ok || info.Chat.User != "61400000001" || info.ID != "3EB0ABC" || !info.IsFromMe || info.Timestamp.Unix() != 1733700000 || info.IsGroup {
+		t.Fatal(info)
+	}
+	for _, bad := range []string{
+		`{"chat":"!ig/1","id":"A","ts":1}`,
+		`{"chat":"!wa/status@broadcast","id":"A","ts":1}`,
+		`{"chat":"!wa/1@s.whatsapp.net","id":"A/B","ts":1}`,
+		`{"chat":"!wa/1@s.whatsapp.net","id":"A","ts":0}`,
+		`not json`,
+	} {
+		if _, ok := parseResending(bad); ok {
+			t.Fatal("accepted", bad)
+		}
+	}
+}

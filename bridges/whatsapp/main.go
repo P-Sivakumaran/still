@@ -107,6 +107,7 @@ func run(mode, dir string) error {
 	go b.chores()
 	go pipe.Serve(b.send)
 	go b.tellRead()
+	go b.resendHistory()
 	for item := range codes {
 		switch item.Event {
 		case "code":
@@ -136,6 +137,10 @@ type bridge struct {
 	mu      sync.Mutex
 	known   map[types.JID]bool
 	aliases object
+	// The phone's answers to requests to upload media again, by message id.
+	retries map[types.MessageID]chan *events.MediaRetry
+	// After the phone fails to answer, others wait instead of each waiting in turn.
+	quietUntil time.Time
 }
 
 // newAliases pairs each hidden id with its phone number, once per run. still
@@ -242,6 +247,8 @@ func (b *bridge) handle(evt any) bool {
 		if len(evt.Join)+len(evt.Leave) > 0 {
 			go b.groupSize(evt.JID)
 		}
+	case *events.MediaRetry:
+		b.answerRetry(evt)
 	case *events.UndecryptableMessage:
 		b.deliver([]object{missed(evt, b)}, nil)
 	case *events.Disconnected:

@@ -40,6 +40,8 @@ var (
 	Logins  = make(chan string, 1)
 	// Reads is what a person read in still. Only the WhatsApp bridge listens.
 	Reads = make(chan string, 64)
+	// Requests to send part of a chat's history again. Only WhatsApp reads them.
+	Resends = make(chan string, 4)
 	// Pins is one six-digit Messenger PIN. It is not logged and not stored.
 	Pins = make(chan string, 1)
 )
@@ -134,6 +136,12 @@ func readInput(lines *bufio.Scanner) {
 		case "read":
 			select {
 			case Reads <- rest:
+			default:
+			}
+			continue
+		case "resend":
+			select {
+			case Resends <- rest:
 			default:
 			}
 			continue
