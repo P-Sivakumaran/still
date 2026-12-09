@@ -38,7 +38,8 @@ func openSaved(ctx context.Context, db *sql.DB) (saved, error) {
 		CREATE TABLE IF NOT EXISTS held (n INTEGER PRIMARY KEY, room INTEGER NOT NULL, since INTEGER NOT NULL, event TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS history (one INTEGER PRIMARY KEY CHECK (one = 1), device TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS history_read (room INTEGER PRIMARY KEY);
-		CREATE TABLE IF NOT EXISTS unregistered (one INTEGER PRIMARY KEY CHECK (one = 1));`)
+		CREATE TABLE IF NOT EXISTS unregistered (one INTEGER PRIMARY KEY CHECK (one = 1));
+		CREATE TABLE IF NOT EXISTS unauthorized (one INTEGER PRIMARY KEY CHECK (one = 1));`)
 	s := saved{db}
 	if err == nil {
 		err = s.forgetExpired(ctx)
@@ -222,7 +223,7 @@ func (s saved) forgetExpired(ctx context.Context) error {
 }
 
 func (s saved) forgetAll(ctx context.Context) error {
-	return s.do(ctx, "DELETE FROM login; DELETE FROM chats; DELETE FROM moved; DELETE FROM names; DELETE FROM messages; DELETE FROM held; DELETE FROM history; DELETE FROM history_read; DELETE FROM unregistered;")
+	return s.do(ctx, "DELETE FROM login; DELETE FROM chats; DELETE FROM moved; DELETE FROM names; DELETE FROM messages; DELETE FROM held; DELETE FROM history; DELETE FROM history_read; DELETE FROM unregistered; DELETE FROM unauthorized;")
 }
 
 // unregistered is true when linking finished but Messenger refused this Mac for encrypted chats,
@@ -237,6 +238,20 @@ func (s saved) setUnregistered(ctx context.Context, on bool) error {
 		return s.do(ctx, "INSERT OR IGNORE INTO unregistered VALUES (1)")
 	}
 	return s.do(ctx, "DELETE FROM unregistered")
+}
+
+// unauthorized is true when Facebook rejected registration with a 401,
+// meaning this sign-in is not trusted for encrypted chats.
+func (s saved) unauthorized(ctx context.Context) (bool, error) {
+	var one int
+	return s.one(ctx, []any{&one}, "SELECT one FROM unauthorized")
+}
+
+func (s saved) setUnauthorized(ctx context.Context, on bool) error {
+	if on {
+		return s.do(ctx, "INSERT OR IGNORE INTO unauthorized VALUES (1)")
+	}
+	return s.do(ctx, "DELETE FROM unauthorized")
 }
 
 // historyDevice is the backup member enrolled for this Mac. It is not a PIN.

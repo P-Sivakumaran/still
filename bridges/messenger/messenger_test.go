@@ -452,12 +452,12 @@ func TestReceiptsComeOnlyFromOtherPeople(t *testing.T) {
 	}
 	evt := &events.Receipt{MessageIDs: []string{"1", "no/slash"}, Type: types.ReceiptTypeRead,
 		MessageSource: types.MessageSource{Chat: types.NewJID("7", types.MessengerServer), Sender: types.NewJID("7", types.MessengerServer)}}
-	b.handleSecret(evt)
+	b.handleSecret(b.round, evt)
 	if got = pipe.Heard(); len(got) != 1 || len(got[0].IDs) != 1 || got[0].IDs[0] != secretID(7, b.own(), "1") {
 		t.Fatal(got)
 	}
 	evt.IsFromMe = true
-	b.handleSecret(evt)
+	b.handleSecret(b.round, evt)
 	if len(pipe.Heard()) != 0 {
 		t.Fatal("your own phone read something")
 	}
