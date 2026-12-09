@@ -1,0 +1,19 @@
+name: An idea
+description: Something still could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: Describe the need, not only the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+  - type: markdown
+    attributes:
+      value: |
+        still won't add typing indicators, presence, or anything that sends without you asking. See [SECURITY.md](https://github.com/P-Sivakumaran/still/blob/main/SECURITY.md).
