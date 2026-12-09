@@ -1,0 +1,85 @@
+# Using still
+
+## Three ways to open it
+
+| Way | How | Good for |
+|---|---|---|
+| Menu bar | `Still.app`, or `still --shelf` | a quick look. A click on the icon drops the panel |
+| Window | `cmd enter` in the panel, or `still --window` | longer chats |
+| Terminal | `still` | keyboard-only use, inside any terminal |
+
+All three are the same app, with the same chats. In the terminal, pictures are sharpest in kitty, Ghostty, WezTerm, iTerm2, and foot. Other terminals draw them with half blocks.
+
+## The screen
+
+The chat list is on the left and the open chat on the right. A narrow window shows one at a time. The bottom line says what is happening and which keys matter now. Everything can be clicked.
+
+## Keys
+
+Press `?` in still for the full list. These are the ones worth learning first:
+
+| Key | What it does |
+|---|---|
+| `enter` | open a chat, then write, then send |
+| `esc` | go back |
+| `alt enter` | new line while writing |
+| `shift` arrows | select while writing. `alt` arrows move a word at a time |
+| `cmd a` `c` `x` `v` `z` | select all, copy, cut, paste, undo |
+| `/` | find a chat or a message |
+| `s`, or a click | pick a message to reply, react, copy, edit, or unsend. `c` copies its link |
+| `i` | edit your message |
+| `a` | attach a file |
+| `v` | record a voice note |
+| `o` | open or play |
+| `end` | newest message |
+| `alt up` `alt down` | previous or next chat |
+| `.` | options for this chat |
+| `u` `m` | mark unseen, mute |
+| `\` | fold the chat list |
+| `x` | hide or show messages |
+| `P` | people, your address book |
+| `b` | begin a chat |
+| `w` | link an account |
+| `r` | retry, or reconnect |
+| `t` | next theme |
+| `,` | settings |
+| `q` | quit |
+
+In the menu-bar app, `cmd 1` to `cmd 9` move the panel like a number pad, `cmd 0` resets it, `cmd t` keeps it on top, and `cmd +` `cmd -` change the text size.
+
+## Media
+
+Photos, GIFs, and stickers under 8 MB, and videos up to 32 MB, load when they are on screen. Videos play silently until you click. Voice notes and files load when you open them. Click a picture to fill the screen.
+
+"media in chats" in settings can hold videos back, or make everything wait for a click. "photos" switches between full color and the theme's own few colors.
+
+Links open in your browser when you click them. still never fetches a link to show a preview.
+
+## The address book
+
+Press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with, with their number. `enter` opens their chat, or starts one. `c` copies the number.
+
+## Hiding messages
+
+The eye button, or `x`, covers every message until you point at it. The window and the menu-bar panel each remember their own choice.
+
+## Settings
+
+Open them with `,`. Left and right change a value.
+
+| Group | Settings |
+|---|---|
+| look | theme, chat list spacing, fold the chat list, photos in color or retro, media in chats |
+| privacy | hide words until you point at them, keep who has seen your messages, tell WhatsApp you read |
+| messages | type right away, a nudge from the Dock icon when a message comes |
+| accounts | link or unlink WhatsApp, Instagram, and Messenger |
+
+The menu-bar app adds text size, panel size, the unread count in the menu bar and Dock, keep on top, where the panel opens, reset position, and "update still", which rebuilds and restarts the app.
+
+`.` opens the same list for one chat: keep at the top, mute, archive, mark unseen, find in this chat, and delete this chat from this Mac. None of these tell the network.
+
+## Themes
+
+There are six: amber, phosphor, pocket, paper, dos, and teletext. Press `t` to try the next one, or start with `still --theme paper`.
+
+![One window in six themes](images/themes.png)

@@ -1,0 +1,45 @@
+name: Something is wrong
+description: still did something it shouldn't, or didn't do something it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste real messages, phone numbers, cookies, or your `messages.db`. Use `--demo` for screenshots.
+        Check [troubleshooting](https://github.com/P-Sivakumaran/still/blob/main/docs/troubleshooting.md) first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw. Copy any message at the bottom of the screen word for word.
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      multiple: true
+      options: [WhatsApp, Instagram, Messenger, "None, it is the app itself"]
+    validations:
+      required: true
+  - type: dropdown
+    id: way
+    attributes:
+      label: How you opened still
+      options: [Menu bar, Window, Terminal, Demo]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: still version
+      description: The output of `git rev-parse --short HEAD` in the folder you built from.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "15.2"
+    validations:
+      required: true

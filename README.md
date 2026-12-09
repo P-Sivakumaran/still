@@ -1,5 +1,22 @@
 <p align="center"><img src="docs/images/social.png" alt="still: chat, holding still" width="640"></p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-f0c448?style=flat-square&labelColor=100e0a" alt="License: AGPL-3.0-or-later"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-f0c448?style=flat-square&labelColor=100e0a" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/built_with-Rust_%26_Go-f0c448?style=flat-square&labelColor=100e0a" alt="Built with Rust and Go">
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-read-f0c448?style=flat-square&labelColor=100e0a" alt="Documentation"></a>
+</p>
+
+<!--
+  Support badges. Each is off. To turn one on, move it above this comment and put your own name in place of the capitals.
+  Turn on the same links in .github/FUNDING.yml to show GitHub's Sponsor button.
+
+  <a href="https://buymeacoffee.com/YOUR_BUYMEACOFFEE_NAME"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-support-f0c448?style=flat-square&logo=buymeacoffee&labelColor=100e0a" alt="Buy Me a Coffee"></a>
+  <a href="https://ko-fi.com/YOUR_KOFI_NAME"><img src="https://img.shields.io/badge/Ko--fi-support-f0c448?style=flat-square&logo=kofi&labelColor=100e0a" alt="Ko-fi"></a>
+  <a href="https://github.com/sponsors/YOUR_GITHUB_USERNAME"><img src="https://img.shields.io/badge/GitHub_Sponsors-support-f0c448?style=flat-square&logo=githubsponsors&labelColor=100e0a" alt="GitHub Sponsors"></a>
+  <a href="https://liberapay.com/YOUR_LIBERAPAY_NAME"><img src="https://img.shields.io/badge/Liberapay-support-f0c448?style=flat-square&logo=liberapay&labelColor=100e0a" alt="Liberapay"></a>
+-->
+
 still is a chat app for WhatsApp, Instagram, and Messenger, drawn in pixels. It runs in the Mac menu bar, in a window, or in a terminal.
 
 It talks to each network directly from your Mac. There is no server of ours, no account to make, and no tracking. It can't show people that you're typing, and it sends no read receipts unless you turn them on for WhatsApp.
@@ -46,7 +63,7 @@ scripts/update-app.sh
 
 This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. Press `w` to link an account. WhatsApp shows a code to scan. Instagram and Messenger open their own sign-in page in a window. To update, pull and run it again.
 
-There are no ready-made downloads yet. The app is signed only for the Mac that built it.
+There are no ready-made downloads yet. The app is signed only for the Mac that built it. [Getting started](docs/getting-started.md) has every step, including how to remove still.
 
 ## Keys
 
@@ -66,6 +83,17 @@ Everything can be clicked. These are the keys worth knowing:
 | `P` | people, your address book |
 | `?` | every other key |
 
+[Using still](docs/using-still.md) covers every key and setting.
+
+## Documentation
+
+| Page | Read it to |
+|---|---|
+| [Getting started](docs/getting-started.md) | install, link an account, update, and remove still |
+| [Using still](docs/using-still.md) | learn the menu bar, the window, the terminal, keys, and settings |
+| [Troubleshooting](docs/troubleshooting.md) | fix common problems |
+| [How still works](docs/architecture.md) | understand the app, the bridges, and where data lives |
+
 ## Privacy
 
 [SECURITY.md](SECURITY.md) lists what still stores, what it sends, what each network can see, and what it doesn't protect you from.
@@ -73,6 +101,17 @@ Everything can be clicked. These are the keys worth knowing:
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). The name and the pixel art have a short guide in [docs/BRAND.md](docs/BRAND.md).
+
+## Support
+
+still is free and has no ads, accounts, or tracking. If it's useful to you, a star on GitHub helps other people find it. Bug reports with clear steps help most of all.
+
+<!-- Support links. Uncomment one when it exists, and the matching line in .github/FUNDING.yml.
+- [Buy Me a Coffee](https://buymeacoffee.com/YOUR_BUYMEACOFFEE_NAME)
+- [Ko-fi](https://ko-fi.com/YOUR_KOFI_NAME)
+- [GitHub Sponsors](https://github.com/sponsors/YOUR_GITHUB_USERNAME)
+- [Liberapay](https://liberapay.com/YOUR_LIBERAPAY_NAME)
+-->
 
 ## License
 
