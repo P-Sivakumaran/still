@@ -58,11 +58,17 @@ func TestMetaAIAnswerIsOneMessage(t *testing.T) {
 	// A person cannot rewrite a message this way.
 	person := message("B", say("forged"))
 	person.Info.MsgBotInfo = later.Info.MsgBotInfo
-	if forged := convert(person, plain{}); !strings.HasSuffix(forged["event_id"].(string), "/B") || forged["still.newness"] != nil {
+	forged := convert(person, plain{})
+	if !strings.HasSuffix(forged["event_id"].(string), "/B") || forged["still.newness"] != nil {
 		t.Fatal(forged)
 	}
-	if missed(&events.UndecryptableMessage{Info: person.Info}, plain{}) != nil {
-		t.Fatal("a person's lost message became a notice")
+	// A person's message that stays on the phone, such as a login code, leaves a note.
+	note := missed(&events.UndecryptableMessage{Info: person.Info}, plain{})
+	if body(note) != phoneOnly || note["still.newness"] != int64(-1) || note["event_id"] != forged["event_id"] {
+		t.Fatal(note)
+	}
+	if missed(&events.UndecryptableMessage{Info: person.Info, DecryptFailMode: events.DecryptFailHide}, plain{}) != nil {
+		t.Fatal("a message WhatsApp asks to hide left a note")
 	}
 }
 

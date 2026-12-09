@@ -3182,6 +3182,8 @@ impl App {
         let current = entries.iter().position(|&entry| self.is_current(entry)).unwrap_or(0);
         self.list_top = self.list_top.clamp((current + 1).saturating_sub(fits), current).min(entries.len().saturating_sub(fits));
         self.draw_slide(buf, Slide::List, (area.right() - 1, self.list_area), (self.list_top, fits, entries.len()));
+        // When the list holds one network, its mark says nothing.
+        let one_net = self.only.is_some() || Net::ALL.into_iter().filter(|net| self.chats.iter().any(|chat| net.owns(&chat.room_id))).count() <= 1;
         for (slot, &entry) in entries.iter().skip(self.list_top).take(fits).enumerate() {
             let y = self.list_area.y + slot as u16 * self.tall;
             let chosen = self.is_current(entry);
@@ -3228,8 +3230,10 @@ impl App {
             if chosen || (unread > 0 && !muted) {
                 style = style.add_modifier(Modifier::BOLD);
             }
-            let name_x = area.x + 5;
-            put(buf, area.x + 2, y, net.map_or("  ", Net::mark), 2, Style::new().fg(look.dim));
+            let name_x = if one_net { area.x + 2 } else { area.x + 5 };
+            if !one_net {
+                put(buf, area.x + 2, y, net.map_or("  ", Net::mark), 2, Style::new().fg(look.dim));
+            }
             let room = usize::from(when_x.saturating_sub(name_x));
             let pin = matches!(entry, Entry::Chat(index) if self.pinned.contains(&self.chats[index].room_id)) && VISUAL.get() && room > 12;
             let bell = muted && VISUAL.get() && room > 8;
@@ -4639,6 +4643,23 @@ mod tests {
     }
 
     /// An app with one WhatsApp chat and a pretend live bridge.
+    #[test]
+    fn one_network_list_drops_its_mark() {
+        let (mut app, _asks, _notes) = linked();
+        app.pane = Pane::List;
+        let shown = screen(&mut app, 60, 12);
+        assert!(shown.contains("▌ Ann") && !shown.contains("wa Ann"), "only WhatsApp has chats: {shown}");
+        let room = "!ig/7";
+        let event = json!({"type": "m.room.message", "event_id": "$ig/7/A", "room_id": room, "sender": "@ig/7", "origin_server_ts": now_ms(), "content": {"msgtype": "m.text", "body": "hi"}});
+        app.store.import_bridge(&json!({"events": [event], "rooms": {room: "Bo"}, "me": "@ig/9"})).unwrap();
+        app.reload().unwrap();
+        let shown = screen(&mut app, 60, 12);
+        assert!(shown.contains("wa Ann") && shown.contains("ig Bo"), "two networks show their marks: {shown}");
+        app.only = Some(Net::WhatsApp);
+        let shown = screen(&mut app, 60, 12);
+        assert!(shown.contains("▌ Ann") && !shown.contains("wa Ann"), "{shown}");
+    }
+
     fn linked() -> (App, mpsc::Receiver<Ask>, mpsc::Sender<Note>) {
         let mut app = App::new(Store::in_memory().unwrap()).unwrap();
         let room = "!wa/1@s.whatsapp.net";
