@@ -73,7 +73,9 @@ There are no notification banners, because macOS stores their text outside still
 - **Your two-step verification password** is sent once, to Telegram only, and isn't saved.
 - **Unlinking asks Telegram to log still out,** then empties the file. You can also end the session from Telegram's Devices list.
 - **Telegram can read ordinary chats.** Only secret chats are end-to-end encrypted, and still doesn't show those. Broadcast channels aren't shown either.
-- **No media is downloaded yet.** Photos and files are named in brackets.
+- **Photos, videos, voice notes and files download from Telegram's servers** when you open them, or when "media in chats" says to. Each one stops at 32 MB. A view-once photo or video is never downloaded.
+- **Telegram's file servers are reached on port 443 only,** like everything else still does.
+- **Reactions are kept one per person per message,** in the encrypted Telegram file, so still can tell when someone takes theirs back.
 
 ## What still can't protect you from
 

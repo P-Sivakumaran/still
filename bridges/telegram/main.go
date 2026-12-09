@@ -19,6 +19,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth/qrlogin"
+	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -164,7 +165,9 @@ func (b *bridge) newClient() (*telegram.Client, error) {
 		}
 		return b.feed.Handle(ctx, u)
 	})
-	return telegram.NewClient(id, hash, telegram.Options{SessionStorage: b.saved, UpdateHandler: route, Device: device()}), nil
+	return telegram.NewClient(id, hash, telegram.Options{
+		SessionStorage: b.saved, UpdateHandler: route, Device: device(), Resolver: only443{dcs.DefaultResolver()},
+	}), nil
 }
 
 // stay connects, signs in if linking, fills in what was missed, and listens. It returns only to give up.
@@ -343,10 +346,10 @@ func (b *bridge) own() int64 {
 	return b.me
 }
 
-// chores answers requests for media, which this version cannot open yet.
+// chores answers requests for media, one at a time.
 func (b *bridge) chores() {
 	for ask := range pipe.Fetches {
-		emit(object{"type": ask[0], "id": ask[1], "error": "still cannot open Telegram media yet. Open it on your phone"})
+		b.fetch(ask[0], ask[1])
 	}
 }
 

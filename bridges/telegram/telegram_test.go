@@ -125,8 +125,6 @@ func TestOnlyClearRequestsAreSent(t *testing.T) {
 		`{"n":1,"chat":"!ig/7","text":"hi"}`,
 		`{"n":1,"chat":"!tg/u7","text":"hi","reply":{"id":"$tg/u8/10"}}`,
 		`{"n":1,"chat":"!tg/u7","text":"hi","reply":{"id":"$tg/u7/x"}}`,
-		`{"n":1,"chat":"!tg/u7","react":{"id":"$tg/u7/10"},"emoji":"👍"}`,
-		`{"n":1,"chat":"!tg/u7","file":{"name":"a.jpg","mime":"image/jpeg","image":true,"data":"eA=="}}`,
 		`{"n":1,"chat":"!tg/u7","text":"hi","new":true}`,
 	} {
 		if _, err := parse(bad); err == nil {
@@ -134,11 +132,11 @@ func TestOnlyClearRequestsAreSent(t *testing.T) {
 		}
 	}
 	request := &tg.MessagesSendMessageRequest{Message: "hi", RandomID: 5, ReplyTo: &tg.InputReplyToMessage{ReplyToMsgID: 3}}
-	sent := echo(&tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateMessageID{ID: 77, RandomID: 5}}}, request, "!tg/s9", me)
+	sent := echo(&tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateMessageID{ID: 77, RandomID: 5}}}, 5, "hi", request.ReplyTo, "!tg/s9", me)
 	if sent == nil || sent.ID != 77 || !sent.Out || sent.PeerID.(*tg.PeerChannel).ChannelID != 9 {
 		t.Fatal(sent)
 	}
-	if echo(&tg.Updates{}, request, "!tg/u7", me) != nil {
+	if echo(&tg.Updates{}, 5, "hi", nil, "!tg/u7", me) != nil {
 		t.Fatal("an answer without a number shows nothing yet")
 	}
 	if failed(tgerr.New(403, "CHAT_WRITE_FORBIDDEN")).Error() != "Not sent (CHAT_WRITE_FORBIDDEN)" || failed(context.DeadlineExceeded) != errUnsure {

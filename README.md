@@ -26,7 +26,7 @@ WhatsApp, Instagram, Messenger, and Telegram, drawn in pixels. It runs in the Ma
 
 ## What it does
 
-- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. Telegram is text for now: replies, edits, and unsend, with media named in brackets.
+- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. On Telegram, animated stickers, places, polls and contacts are named in brackets.
 - Photos, GIFs, stickers, and video inside the chat, in full color or in the theme's palette. You choose what loads by itself. Click one to fill the screen. A video plays first, and a second click enlarges it.
 - Maps for shared places, and PDFs you can page through.
 - Posts and reels people share, with their picture. Instagram reels play when you click them.

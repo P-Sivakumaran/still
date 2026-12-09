@@ -34,7 +34,10 @@ func openSaved(ctx context.Context, db *sql.DB) (saved, error) {
 		CREATE TABLE IF NOT EXISTS peers (kind TEXT NOT NULL, id INTEGER NOT NULL, hash INTEGER NOT NULL, name TEXT NOT NULL,
 			username TEXT NOT NULL, phone TEXT NOT NULL, contact INTEGER NOT NULL, bot INTEGER NOT NULL, PRIMARY KEY (kind, id));
 		CREATE TABLE IF NOT EXISTS chats (room TEXT PRIMARY KEY, newest INTEGER NOT NULL);
-		CREATE TABLE IF NOT EXISTS messages (room TEXT NOT NULL, id INTEGER NOT NULL, sender INTEGER NOT NULL, PRIMARY KEY (room, id));`)
+		CREATE TABLE IF NOT EXISTS messages (room TEXT NOT NULL, id INTEGER NOT NULL, sender INTEGER NOT NULL, PRIMARY KEY (room, id));
+		CREATE TABLE IF NOT EXISTS files (room TEXT NOT NULL, id INTEGER NOT NULL, kind TEXT NOT NULL, file INTEGER NOT NULL, hash INTEGER NOT NULL,
+			ref BLOB NOT NULL, size TEXT NOT NULL, PRIMARY KEY (room, id));
+		CREATE TABLE IF NOT EXISTS reactions (room TEXT NOT NULL, id INTEGER NOT NULL, user INTEGER NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (room, id, user));`)
 	return saved{db}, err
 }
 
@@ -80,7 +83,7 @@ func (s saved) StoreSession(ctx context.Context, data []byte) error {
 }
 
 func (s saved) forgetAll(ctx context.Context) error {
-	return s.do(ctx, "DELETE FROM keys; DELETE FROM session; DELETE FROM state; DELETE FROM channels; DELETE FROM peers; DELETE FROM chats; DELETE FROM messages;")
+	return s.do(ctx, "DELETE FROM keys; DELETE FROM session; DELETE FROM state; DELETE FROM channels; DELETE FROM peers; DELETE FROM chats; DELETE FROM messages; DELETE FROM files; DELETE FROM reactions;")
 }
 
 func (s saved) setPeer(ctx context.Context, p peer) error {
@@ -144,7 +147,61 @@ func (s saved) rooms(ctx context.Context, ids []int) (map[int]string, error) {
 }
 
 func (s saved) forget(ctx context.Context, room string, id int) error {
-	return s.do(ctx, "DELETE FROM messages WHERE room = ? AND id = ?", room, id)
+	for _, table := range []string{"messages", "files", "reactions"} {
+		if err := s.do(ctx, "DELETE FROM "+table+" WHERE room = ? AND id = ?", room, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// file is where a message's photo or document is. kind is 'p' or 'd'; size names the photo size.
+type file struct {
+	kind     byte
+	id, hash int64
+	ref      []byte
+	size     string
+}
+
+func (s saved) setFile(ctx context.Context, room string, id int, f file) error {
+	return s.do(ctx, "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?)", room, id, string(f.kind), f.id, f.hash, f.ref, f.size)
+}
+
+func (s saved) file(ctx context.Context, room string, id int) (*file, error) {
+	var f file
+	var kind string
+	found, err := s.one(ctx, []any{&kind, &f.id, &f.hash, &f.ref, &f.size}, "SELECT kind, file, hash, ref, size FROM files WHERE room = ? AND id = ?", room, id)
+	if !found || len(kind) != 1 {
+		return nil, err
+	}
+	f.kind = kind[0]
+	return &f, nil
+}
+
+// reactions is who reacted to a message with what, as still last showed it.
+func (s saved) reactions(ctx context.Context, room string, id int) (map[int64]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT user, emoji FROM reactions WHERE room = ? AND id = ?", room, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := map[int64]string{}
+	for rows.Next() {
+		var user int64
+		var emoji string
+		if err = rows.Scan(&user, &emoji); err != nil {
+			return nil, err
+		}
+		all[user] = emoji
+	}
+	return all, rows.Err()
+}
+
+func (s saved) react(ctx context.Context, room string, id int, user int64, emoji string) error {
+	if emoji == "" {
+		return s.do(ctx, "DELETE FROM reactions WHERE room = ? AND id = ? AND user = ?", room, id, user)
+	}
+	return s.do(ctx, "INSERT OR REPLACE INTO reactions VALUES (?, ?, ?, ?)", room, id, user, emoji)
 }
 
 func (s saved) newest(ctx context.Context, room string) (newest int, err error) {

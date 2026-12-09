@@ -123,9 +123,13 @@ func (b *bridge) convert(ctx context.Context, m *tg.Message) (object, error) {
 	if !ok {
 		return nil, nil
 	}
-	text := body(m)
-	if strings.TrimSpace(text) == "" {
-		return nil, nil
+	kind, content, keep := shape(m)
+	if content == nil {
+		text := body(m)
+		if strings.TrimSpace(text) == "" {
+			return nil, nil
+		}
+		kind, content = "m.room.message", object{"msgtype": "m.text", "body": text}
 	}
 	me := b.own()
 	sender := senderOf(m, me)
@@ -139,13 +143,17 @@ func (b *bridge) convert(ctx context.Context, m *tg.Message) (object, error) {
 	if err = b.saved.note(ctx, room, m.ID, sender); err != nil {
 		return nil, err
 	}
-	content := object{"msgtype": "m.text", "body": text}
+	if keep != nil {
+		if err = b.saved.setFile(ctx, room, m.ID, *keep); err != nil {
+			return nil, err
+		}
+	}
 	if reply, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok && reply.ReplyToMsgID != 0 && reply.ReplyToPeerID == nil {
 		content["m.relates_to"] = object{"m.in_reply_to": object{"event_id": eventID(room, reply.ReplyToMsgID)}}
 	}
 	event := object{
 		"event_id": eventID(room, m.ID), "room_id": room, "sender": userID(sender), "still.name": name,
-		"origin_server_ts": int64(m.Date) * 1000, "type": "m.room.message", "content": content,
+		"origin_server_ts": int64(m.Date) * 1000, "type": kind, "content": content,
 	}
 	if m.TTLPeriod > 0 {
 		content["com.beeper.disappearing_timer"] = object{"type": "after_send"}
@@ -169,11 +177,21 @@ func (b *bridge) edit(ctx context.Context, m *tg.Message) (object, error) {
 		when = int64(m.Date) * 1000
 	}
 	target := eventID(room, m.ID)
+	// A changed caption keeps the photo. A message whose media is new shows the new one.
+	_, changed, keep := shape(m)
+	if changed == nil {
+		changed = object{"msgtype": "m.text", "body": body(m)}
+	}
+	if keep != nil {
+		if err = b.saved.setFile(ctx, room, m.ID, *keep); err != nil {
+			return nil, err
+		}
+	}
 	return object{
 		"event_id": target + "/edit/" + strconv.FormatInt(when, 10), "room_id": room, "sender": userID(sender),
 		"origin_server_ts": when, "type": "m.room.message",
 		"content": object{
-			"msgtype": "m.text", "body": "edit", "m.new_content": object{"msgtype": "m.text", "body": body(m)},
+			"msgtype": "m.text", "body": "edit", "m.new_content": changed,
 			"m.relates_to": object{"rel_type": "m.replace", "event_id": target},
 		},
 	}, nil
