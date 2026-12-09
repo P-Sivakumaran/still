@@ -633,7 +633,7 @@ impl MenuHost {
         }
         let begin = || -> Result<Child> {
             let mut script = Command::new(update_script()?);
-            script.arg("--apply").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            script.arg("--apply").arg(std::process::id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             // It goes on when this copy quits.
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut script, 0);
