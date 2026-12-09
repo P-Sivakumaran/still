@@ -57,7 +57,7 @@ Links open in your browser when you click them. still never fetches a link to sh
 
 ## The address book
 
-Press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with, with their number. `enter` opens their chat, or starts one. `c` copies the number.
+Press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own. `enter` opens their chat, or starts one. `c` copies the number.
 
 ## Hiding messages
 

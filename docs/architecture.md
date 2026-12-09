@@ -37,7 +37,7 @@ Each bridge runs inside a macOS sandbox, `client/src/whatsapp.sb`. A bridge can 
 
 The app and a bridge talk over the bridge's standard input and output, one JSON object per line.
 
-- The app sends one word and its details: `send`, `read`, `photo`, `file`, `login`, `pin`, `resend`, or `ack`. Any other word ends the bridge.
+- The app sends one word and its details: `send`, `read`, `photo`, `file`, `face`, `login`, `pin`, `resend`, or `ack`. Any other word ends the bridge.
 - The bridge sends events in numbered batches. It tells the network a message arrived only after the app has saved that batch and answered `ack`. If still crashes first, the messages come again.
 
 ## Where data lives
