@@ -3329,10 +3329,6 @@ impl App {
         let fits = |x: u16, w: u16| x + w + EYE_W <= area.right() || (area.right() == LIST_W && x + w <= LIST_W);
         if fits(x, 11) {
             self.button(buf, x, y, (Icon::Settings, "settings", Key::Char(',')));
-            x += 13;
-            if fits(x, 9) {
-                self.button(buf, x, y, (Icon::People, "people", Key::Char('P')));
-            }
         }
     }
 
@@ -3392,12 +3388,21 @@ impl App {
         };
         put(buf, area.x, area.y, &title, width, style);
         if !self.typing && self.filter.is_empty() {
-            self.button(buf, area.x + title.width() as u16 + 1, area.y, (Icon::Find, "find", Key::Char('/')));
+            let x = area.x + title.width() as u16 + 1;
+            self.button(buf, x, area.y, (Icon::Find, "find", Key::Char('/')));
+            // The address book sits beside find, where even the narrowest list has room.
+            let lead = if VISUAL.get() { 3 } else { 0 };
+            let people = x + lead + 4 + 2;
+            // Beside the fold button, which then shrinks to its arrows.
+            let fold = if area.right() == LIST_W && buf.area.width >= TWO_PANES { 3 } else { 0 };
+            if people + lead + 6 + fold <= area.right() {
+                self.button(buf, people, area.y, (Icon::People, "people", Key::Char('P')));
+            }
         }
         if area.right() == LIST_W && buf.area.width >= TWO_PANES && title.width() < 16 && !self.typing && self.filter.is_empty() {
-            let word = if self.folded { "keep >>" } else { "<< fold" };
-            put(buf, LIST_W - 8, area.y, word, 7, Style::new().fg(look.dim));
-            self.buttons.push((Choice { x: LIST_W - 8, y: area.y, w: 7, key: Key::Char('\\') }, None));
+            let word = if self.folded { ">>" } else { "<<" };
+            put(buf, LIST_W - 3, area.y, word, 2, Style::new().fg(look.dim));
+            self.buttons.push((Choice { x: LIST_W - 3, y: area.y, w: 2, key: Key::Char('\\') }, None));
         }
         self.draw_accounts(buf, area);
         // Level with the first line under the thread's rule.
@@ -4990,6 +4995,19 @@ mod tests {
     }
 
     #[test]
+    fn the_address_book_has_a_button_in_every_layout() {
+        for (width, height) in [(100, 30), (40, 20), (32, 16)] {
+            let (mut app, _asks, _notes) = linked();
+            app.key(Key::Esc, Mods::default()).unwrap();
+            screen(&mut app, width, height);
+            let spot = app.buttons.iter().find(|(spot, _)| spot.key == Key::Char('P')).map(|(spot, _)| (spot.x, spot.y));
+            let (x, y) = spot.unwrap_or_else(|| panic!("no people button at {width} by {height}"));
+            app.click(x, y).unwrap();
+            assert!(app.people.is_some(), "{width} by {height}");
+        }
+    }
+
+    #[test]
     fn a_narrow_address_book_shows_the_card_on_its_own() {
         let (mut app, _asks, _notes) = linked();
         app.key(Key::Char('P'), Mods::default()).unwrap();
@@ -6394,7 +6412,7 @@ mod tests {
         assert!(text.contains("< chats") && !text.contains("find"), "{text}");
         press(&mut app, &[Key::Esc]);
         let text = screen(&mut app, 100, 30);
-        assert!(text.contains("keep >>") && text.contains("options"), "{text}");
+        assert!(text.contains(">>") && text.contains("people") && text.contains("options"), "{text}");
         let spot = app.buttons.iter().find(|(spot, _)| spot.key == Key::Char('\\')).map(|(spot, _)| (spot.x, spot.y)).unwrap();
         app.click(spot.0, spot.1).unwrap();
         assert!(!app.folded);
