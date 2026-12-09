@@ -484,6 +484,8 @@ pub struct App {
     today: String,
     checked: Instant,
     pictures: HashMap<String, Option<RgbImage>>,
+    /// Faces in the address book as images, by `face:` and the person's chat, with the look and levels they were made from.
+    face_images: HashMap<String, (String, RgbImage)>,
     /// Photos, gifs, and stickers in the open chat, or why one could not be had. Memory only.
     media: HashMap<String, std::result::Result<Reel, String>>,
     loads: Loads,
@@ -613,6 +615,7 @@ impl App {
             today: String::new(),
             checked: Instant::now(),
             pictures: HashMap::new(),
+            face_images: HashMap::new(),
             media: HashMap::new(),
             loads: Loads::Videos,
             wanted: HashSet::new(),
@@ -1691,6 +1694,9 @@ impl App {
 
     /// The best picture for a message in the chat: the playing video, the download, or the small preview.
     fn inline(&self, id: &str) -> Option<&RgbImage> {
+        if id.starts_with("face:") {
+            return self.face_images.get(id).map(|(_, image)| image);
+        }
         if let Some((_, film)) = self.video.as_ref().filter(|(playing, _)| playing == id)
             && let Some(frame) = &film.frame
         {
@@ -2425,9 +2431,10 @@ impl App {
         let shown = people.rows.iter().map(|&(_, index)| index).chain(Some(people.at));
         let mut wanted: Vec<(String, String)> = shown
             .filter_map(|index| people.list.get(index))
-            .filter(|person| Net::WhatsApp.owns(&person.room_id) && person.checked < week_ago)
+            .filter(|person| Net::WhatsApp.owns(&person.room_id) && (person.checked < week_ago || person.levels.len() == 256))
             .filter(|person| self.faced.get(&person.room_id).is_none_or(|asked| asked.elapsed() >= FACE_AGAIN))
-            .map(|person| (person.room_id.clone(), person.picture.clone()))
+            // A face kept at 16 by 16 is fetched again at the size kept now.
+            .map(|person| (person.room_id.clone(), if person.levels.len() == 256 { String::new() } else { person.picture.clone() }))
             .collect();
         wanted.sort();
         wanted.dedup();
@@ -2497,6 +2504,7 @@ impl App {
                 }
                 let face = if self.covered() { "" } else { person.levels.as_str() };
                 people::draw(buf, (rows.x + 2, y), (4, 2.min(rows.bottom() - y)), look, &person.room_id, face);
+                self.place_face(&person.room_id, face, (rows.x + 2, y), (4, 2), rows);
                 let room = usize::from(rows.width.saturating_sub(8));
                 let style = if chosen { Style::new().fg(look.text).add_modifier(Modifier::BOLD) } else { Style::new().fg(look.text) };
                 put(buf, rows.x + 7, y, &cut(&one_line(&person.name), room), room, style);
@@ -2522,6 +2530,21 @@ impl App {
             }
         }
         self.people = Some(people);
+    }
+
+    /// In the window and the panel, a photo is painted as an image over its cells, as sharp as it was kept.
+    fn place_face(&mut self, room_id: &str, levels: &str, (x, y): (u16, u16), (cols, rows): (u16, u16), clip: Rect) {
+        if !VISUAL.get() || !crate::store::is_face(levels) {
+            return;
+        }
+        let id = format!("face:{room_id}");
+        let look = self.theme();
+        let stamp = format!("{}:{levels}", look.name);
+        if self.face_images.get(&id).is_none_or(|(made, _)| *made != stamp) {
+            let Some(image) = people::image(look, room_id, levels) else { return };
+            self.face_images.insert(id.clone(), (stamp, image));
+        }
+        self.placed.push(Placed { event_id: id, x, top: i32::from(y), cols, rows, clip, play: false });
     }
 
     /// What you share with the person on the card: groups, media, and links, from row `y` down.
@@ -2574,9 +2597,10 @@ impl App {
         let look = self.theme();
         let (x, y) = (area.x + 2, area.y + 2);
         let beside = area.width >= 40;
-        let side = if beside { 16 } else { 8 };
+        let side = if area.width >= 60 { 24 } else if beside { 16 } else { 8 };
         let face = if self.covered() { "" } else { person.levels.as_str() };
         people::draw(buf, (x, y), (side, side / 2), look, &person.room_id, face);
+        self.place_face(&person.room_id, face, (x, y), (side, side / 2), area);
         let (left, room) = if beside { (x + side + 3, usize::from(area.right().saturating_sub(x + side + 4))) } else { (x, usize::from(area.width - 4)) };
         let top = if beside { y } else { y + side / 2 + 1 };
         put(buf, left, top, &cut(&one_line(&person.name), room), room, Style::new().fg(people::color(look, &person.room_id)).add_modifier(Modifier::BOLD));
@@ -5117,7 +5141,7 @@ mod tests {
         assert_eq!(asked.len(), 2, "Ann and Bo, once each: {asked:?}");
         assert!(asked.contains(&json!({"id": "!wa/1@s.whatsapp.net", "picture": ""})), "{asked:?}");
         // Ann's photo: dark on the left, light on the right.
-        let levels: String = (0..256).map(|i| if i % 16 < 8 { '0' } else { 'f' }).collect();
+        let levels: String = (0..2304).map(|i| if i % 48 < 24 { '0' } else { 'f' }).collect();
         let faces_in = json!([
             {"id": "!wa/1@s.whatsapp.net", "about": "out for lunch", "picture": "123", "levels": levels},
             {"id": "!wa/61400000002@s.whatsapp.net", "about": "", "picture": "9", "levels": "not a picture"},
@@ -5127,12 +5151,19 @@ mod tests {
         app.reload().unwrap();
         let book = app.store.people().unwrap();
         let ann = book.iter().find(|person| person.name == "Ann").unwrap();
-        assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("out for lunch", "123", 256));
+        assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("out for lunch", "123", 2304));
         assert!(ann.checked > 0);
         let bo = book.iter().find(|person| person.name == "Bo").unwrap();
         assert!(bo.levels.is_empty() && bo.checked == 0, "a bad picture is not kept");
         let shown = screen(&mut app, 90, 30);
         assert!(shown.contains("out for lunch"), "{shown}");
+        // In the window the photo is an image over its cells, split down the middle like the levels.
+        let picture = glyphs::snapshot(&mut app, 90, 30).unwrap();
+        let card = app.placed.iter().find(|placed| placed.event_id == "face:!wa/1@s.whatsapp.net" && placed.cols > 4).unwrap();
+        let (left, top) = (u32::from(card.x) * 8, card.top as u32 * 16);
+        let width = u32::from(card.cols) * 8;
+        let (dark, light) = (picture.get_pixel(left + 4, top + 40).0, picture.get_pixel(left + width - 4, top + 40).0);
+        assert!(dark.iter().map(|&c| u32::from(c)).sum::<u32>() < light.iter().map(|&c| u32::from(c)).sum::<u32>(), "{dark:?} {light:?}");
         if let Ok(path) = std::env::var("STILL_PICTURES") {
             glyphs::snapshot(&mut app, 90, 30).unwrap().save(format!("{path}/people-faces.png")).unwrap();
             app.look = 3;
@@ -5146,7 +5177,7 @@ mod tests {
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "123"}]})).unwrap();
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "124"}]})).unwrap();
         let ann = app.store.people().unwrap().into_iter().find(|person| person.name == "Ann").unwrap();
-        assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("back", "123", 256));
+        assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("back", "123", 2304));
         // A picture hidden from you keeps its id, so next week costs no download, and draws the pattern.
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/61400000002@s.whatsapp.net", "about": "", "picture": "77", "levels": ""}]})).unwrap();
         let bo = app.store.people().unwrap().into_iter().find(|person| person.name == "Bo").unwrap();

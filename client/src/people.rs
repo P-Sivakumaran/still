@@ -38,25 +38,48 @@ pub fn color(look: &Theme, room_id: &str) -> Color {
     look.tones[seed_of(&sender_of(room_id)) as usize % look.tones.len()]
 }
 
-/// The light of one pixel of a `wide` by `tall` picture, from 0 to 1, averaged from 16 by 16 levels.
+/// The light of one pixel of a `wide` by `tall` picture, from 0 to 1, averaged from the square of levels.
 fn light(levels: &[u8], (px, py): (u32, u32), (wide, tall): (u32, u32)) -> f32 {
-    let span = |p: u32, of: u32| (p * 16 / of)..((p + 1) * 16 / of).max(p * 16 / of + 1);
+    let side = (levels.len() as f64).sqrt() as u32;
+    let span = |p: u32, of: u32| (p * side / of)..((p + 1) * side / of).max(p * side / of + 1);
     let (mut sum, mut n) = (0u32, 0u32);
     for sy in span(py, tall) {
         for sx in span(px, wide) {
-            sum += char::from(levels[(sy * 16 + sx) as usize]).to_digit(16).unwrap_or(0);
+            sum += char::from(levels[(sy * side + sx) as usize]).to_digit(16).unwrap_or(0);
             n += 1;
         }
     }
     sum as f32 / (n.max(1) * 15) as f32
 }
 
-/// The color between `dark` and `bright`, in five steps, so the picture stays pixel art.
-fn shade(dark: Color, bright: Color, light: f32) -> Color {
+/// The color between `dark` and `bright`. With `steps`, only that many, so cells stay pixel art.
+fn shade(dark: Color, bright: Color, light: f32, steps: Option<f32>) -> Color {
     let (Color::Rgb(r0, g0, b0), Color::Rgb(r1, g1, b1)) = (dark, bright) else { return if light < 0.5 { dark } else { bright } };
-    let step = (light.clamp(0.0, 1.0) * 4.0).round() / 4.0;
+    let light = light.clamp(0.0, 1.0);
+    let step = steps.map_or(light, |steps| (light * steps).round() / steps);
     let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * step).round() as u8;
     Color::Rgb(mix(r0, r1), mix(g0, g1), mix(b0, b1))
+}
+
+/// The two colors a photo is drawn in. Light parts of the photo take the lighter one, so a light
+/// look does not show a negative. The other is the raised color, not the screen, so the picture keeps its edge.
+fn ends(look: &Theme, room_id: &str) -> (Color, Color) {
+    let (tone, lift) = (color(look, room_id), look.lift);
+    if brightness(tone) >= brightness(lift) { (lift, tone) } else { (tone, lift) }
+}
+
+/// The photo as an image, one pixel per level, in smooth shades of the two colors.
+/// The window paints it like any photo, so a retro look dithers it.
+pub fn image(look: &Theme, room_id: &str, levels: &str) -> Option<image::RgbImage> {
+    let side = crate::store::face_side(levels)?;
+    let (dark, bright) = ends(look, room_id);
+    Some(image::RgbImage::from_fn(side, side, |x, y| {
+        let level = char::from(levels.as_bytes()[(y * side + x) as usize]).to_digit(16).unwrap_or(0);
+        match shade(dark, bright, level as f32 / 15.0, None) {
+            Color::Rgb(r, g, b) => image::Rgb([r, g, b]),
+            _ => image::Rgb([0, 0, 0]),
+        }
+    }))
 }
 
 fn brightness(color: Color) -> u32 {
@@ -70,12 +93,9 @@ fn brightness(color: Color) -> u32 {
 /// `levels` is the person's photo, or empty for their pattern.
 pub fn draw(buf: &mut Buffer, (x, y): (u16, u16), (cols, rows): (u16, u16), look: &Theme, room_id: &str, levels: &str) {
     if crate::store::is_face(levels) {
-        let (tone, lift) = (color(look, room_id), look.lift);
-        // Light parts of the photo take the lighter color, so a light look does not show a negative.
-        // The other end is the raised color, not the screen, so the picture keeps its edge.
-        let (dark, bright) = if brightness(tone) >= brightness(lift) { (lift, tone) } else { (tone, lift) };
+        let (dark, bright) = ends(look, room_id);
         let size = (u32::from(cols.max(1)), u32::from((rows * 2).max(1)));
-        let at = |px: u16, py: u16| shade(dark, bright, light(levels.as_bytes(), (u32::from(px), u32::from(py)), size));
+        let at = |px: u16, py: u16| shade(dark, bright, light(levels.as_bytes(), (u32::from(px), u32::from(py)), size), Some(4.0));
         for row in 0..rows {
             for col in 0..cols {
                 if let Some(cell) = buf.cell_mut((x + col, y + row)) {
