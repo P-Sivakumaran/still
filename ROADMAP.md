@@ -53,9 +53,9 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 - [ ] Definition of done.
 
 ### M2: Telegram, media and people. Branch `feat/telegram-media`
-- [ ] Photos, files, voice notes, stickers: downloads are asked for on demand, as with the other networks.
-- [ ] Sending photos and files.
-- [ ] Reactions, in and out.
+- [x] Photos, files, voice notes, stickers: downloads are asked for on demand, as with the other networks. Animated stickers stay in brackets.
+- [x] Sending photos, files, and voice notes.
+- [x] Reactions, in and out. One per person; custom emoji are left out.
 - [x] Address-book cards from contacts and direct chats, with the @username. Done in M1.
 - [ ] Definition of done.
 

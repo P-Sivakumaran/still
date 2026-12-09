@@ -52,13 +52,37 @@ func (b *bridge) handlers(d tg.UpdateDispatcher) {
 		if !ok {
 			return nil
 		}
+		// Telegram also sends this when only the reactions changed. Words that are the same make no edit.
 		event, err := b.edit(ctx, message)
 		if err != nil {
 			return err
 		}
-		b.deliver([]object{event}, nil, nil)
+		events := []object{}
+		if message.EditDate != 0 {
+			events = append(events, event)
+		}
+		if r, ok := message.GetReactions(); ok {
+			room, _ := roomOf(message.PeerID)
+			more, err := b.reacted(ctx, room, message.ID, &r, time.Now().UnixMilli())
+			if err != nil {
+				return err
+			}
+			events = append(events, more...)
+		}
+		b.deliver(events, nil, nil)
 		return nil
 	}
+	d.OnMessageReactions(func(ctx context.Context, _ tg.Entities, u *tg.UpdateMessageReactions) error {
+		room, ok := roomOf(u.Peer)
+		if !ok {
+			return nil
+		}
+		events, err := b.reacted(ctx, room, u.MsgID, &u.Reactions, time.Now().UnixMilli())
+		if err == nil {
+			b.deliver(events, nil, nil)
+		}
+		return err
+	})
 	d.OnEditMessage(func(ctx context.Context, _ tg.Entities, u *tg.UpdateEditMessage) error {
 		return changed(ctx, u.Message)
 	})
@@ -116,6 +140,14 @@ func (b *bridge) messages(ctx context.Context, users []tg.UserClass, chats []tg.
 			return err
 		}
 		events = append(events, event)
+		if r, ok := m.GetReactions(); ok {
+			room, _ := roomOf(m.PeerID)
+			more, err := b.reacted(ctx, room, m.ID, &r, int64(m.Date)*1000)
+			if err != nil {
+				return err
+			}
+			events = append(events, more...)
+		}
 		if room, ok := roomOf(m.PeerID); ok {
 			newest[room] = max(newest[room], m.ID)
 		}
