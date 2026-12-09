@@ -45,7 +45,7 @@ func TestAPictureBecomesSixteenBySixteenLevels(t *testing.T) {
 			picture.SetGray(x, y, color.Gray{Y: uint8(min(255, max(0, (x-16)*4)))})
 		}
 	}
-	out := levels(picture)
+	out := levelsOf(picture)
 	if len(out) != 256 || strings.Trim(out, "0123456789abcdef") != "" {
 		t.Fatalf("levels %q", out)
 	}
@@ -61,7 +61,7 @@ func TestAPictureBecomesSixteenBySixteenLevels(t *testing.T) {
 	if out[16:32] != row {
 		t.Errorf("rows differ: %q", out[16:32])
 	}
-	if flat := levels(image.NewGray(image.Rect(0, 0, 8, 8))); flat != strings.Repeat("8", 256) {
+	if flat := levelsOf(image.NewGray(image.Rect(0, 0, 8, 8))); flat != strings.Repeat("8", 256) {
 		t.Errorf("a flat picture is grey, got %q", flat[:16])
 	}
 }
@@ -112,5 +112,18 @@ func TestOnlyPeopleStillAskedAboutAreLookedAtAgain(t *testing.T) {
 	}
 	if pictureClient.CheckRedirect(nil, nil) == nil {
 		t.Error("a redirect is followed")
+	}
+}
+
+func TestAnAnswerUnderADeviceIdStillCounts(t *testing.T) {
+	person := types.NewJID("61400000001", types.DefaultUserServer)
+	device := person
+	device.Device = 3
+	infos := map[types.JID]types.UserInfo{device: {Status: "hi"}}
+	if info, ok := userInfo(infos, person); !ok || info.Status != "hi" {
+		t.Errorf("not found: %v", ok)
+	}
+	if _, ok := userInfo(infos, types.NewJID("61400000002", types.DefaultUserServer)); ok {
+		t.Error("someone else's answer")
 	}
 }

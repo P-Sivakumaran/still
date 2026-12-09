@@ -77,66 +77,94 @@ func (b *bridge) faces() {
 		if len(asks) == 0 || !b.client.IsLoggedIn() || time.Now().Before(quietUntil) {
 			continue
 		}
-		found, err := b.lookUp(asks)
-		if err != nil {
+		if err := b.lookUp(asks); err != nil {
 			quietUntil = time.Now().Add(faceQuiet)
-		}
-		if len(found) > 0 {
-			pipe.Deliver(object{"events": []object{}, "rooms": object{}, "faces": found, "aliases": b.newAliases(), "me": b.me()})
 		}
 		time.Sleep(faceGap)
 	}
 }
 
-// lookUp answers one group of asks, each under the id still asked with.
-func (b *bridge) lookUp(asks map[types.JID]faceAsk) ([]object, error) {
+// lookUp answers one group of asks, each under the id still asked with, and each as soon as
+// it is ready. About lines come in one batch. Each picture is asked for on its own, because
+// only that answer says for certain whether there is one, and it costs no download when the
+// picture still has the id still knows. It gives up after WhatsApp says to slow down, or after
+// a few failures.
+func (b *bridge) lookUp(asks map[types.JID]faceAsk) error {
 	jids := make([]types.JID, 0, len(asks))
 	for jid, ask := range asks {
 		jids = append(jids, jid)
 		b.faced.Store(jid, ask.ID)
 	}
 	infos, err := b.client.GetUserInfo(b.ctx, jids)
-	if err != nil {
-		return nil, err
+	if errors.Is(err, whatsmeow.ErrIQRateOverLimit) {
+		return err
 	}
-	var found []object
+	failed := 0
 	for _, jid := range jids {
-		info, ok := infos[jid]
-		if !ok {
-			continue
-		}
 		ask := asks[jid]
-		face := object{"id": ask.ID, "about": aboutLine(info.Status), "picture": info.PictureID}
-		if info.PictureID == "" {
-			face["levels"] = ""
-		} else if info.PictureID != ask.Picture {
-			levels, err := b.portrait(jid)
-			if err != nil {
-				return found, err
-			}
-			face["levels"] = levels
-			time.Sleep(facePause)
+		face := object{"id": ask.ID}
+		if info, ok := userInfo(infos, jid); ok {
+			face["about"] = aboutLine(info.Status)
 		}
-		found = append(found, face)
+		picture, levels, changed, err := b.portrait(jid, ask.Picture)
+		switch {
+		case errors.Is(err, whatsmeow.ErrIQRateOverLimit):
+			return err
+		case err != nil:
+			if failed++; failed >= 3 {
+				return err
+			}
+		case changed:
+			face["picture"], face["levels"] = picture, levels
+		default:
+			face["picture"] = picture
+		}
+		pipe.Deliver(object{"events": []object{}, "rooms": object{}, "faces": []object{face}, "aliases": b.newAliases(), "me": b.me()})
+		time.Sleep(facePause)
 	}
-	return found, nil
+	return nil
 }
 
-// portrait fetches the small preview WhatsApp keeps and turns it into levels.
-// A hidden or missing picture is no picture.
-func (b *bridge) portrait(jid types.JID) (string, error) {
-	info, err := b.client.GetProfilePictureInfo(b.ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: true})
-	if errors.Is(err, whatsmeow.ErrProfilePictureNotSet) || errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized) {
-		return "", nil
+// userInfo finds a person's answer, which may come back under a device id.
+func userInfo(infos map[types.JID]types.UserInfo, jid types.JID) (types.UserInfo, bool) {
+	if info, ok := infos[jid]; ok {
+		return info, true
 	}
-	if err != nil || info == nil {
-		return "", errors.New("no picture info")
+	for got, info := range infos {
+		if got.User == jid.User && got.Server == jid.Server {
+			return info, true
+		}
 	}
-	picture, err := fetchPicture(b.ctx, info.URL)
+	return types.UserInfo{}, false
+}
+
+// hiddenPicture is the id kept for a picture someone hides from you, so they are not
+// looked up again for a while. It is never sent to WhatsApp.
+const hiddenPicture = "hidden"
+
+// portrait asks for someone's picture and returns its id and levels. changed is false
+// when the picture still has the id still knows, and then nothing is downloaded.
+func (b *bridge) portrait(jid types.JID, known string) (picture, levels string, changed bool, err error) {
+	existing := known
+	if existing == hiddenPicture {
+		existing = ""
+	}
+	info, err := b.client.GetProfilePictureInfo(b.ctx, jid, &whatsmeow.GetProfilePictureParams{Preview: true, ExistingID: existing})
+	switch {
+	case errors.Is(err, whatsmeow.ErrProfilePictureNotSet):
+		return "", "", true, nil
+	case errors.Is(err, whatsmeow.ErrProfilePictureUnauthorized):
+		return hiddenPicture, "", true, nil
+	case err != nil:
+		return "", "", false, err
+	case info == nil:
+		return known, "", false, nil
+	}
+	shot, err := fetchPicture(b.ctx, info.URL)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
-	return levels(picture), nil
+	return info.ID, levelsOf(shot), true, nil
 }
 
 // pictureClient follows no redirects, so a picture cannot come from anywhere else.
@@ -181,7 +209,7 @@ func decodeSmall(data []byte) (image.Image, error) {
 
 // levels averages the middle square of a picture into 16 by 16 cells of brightness,
 // stretched so the darkest cell is 0 and the brightest is f.
-func levels(picture image.Image) string {
+func levelsOf(picture image.Image) string {
 	bounds := picture.Bounds()
 	side := min(bounds.Dx(), bounds.Dy())
 	left, top := bounds.Min.X+(bounds.Dx()-side)/2, bounds.Min.Y+(bounds.Dy()-side)/2
