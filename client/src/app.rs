@@ -13,7 +13,8 @@ use crate::parse::{Item, Kind, OpenGate};
 use crate::preview;
 use crate::reel::{self, Film, Reel};
 use crate::private::printable;
-use crate::store::{Hit, Reach, Readers, Store, Summary, CHAT_WINDOW};
+use crate::people;
+use crate::store::{Hit, Person, Reach, Readers, Store, Summary, CHAT_WINDOW};
 use crate::theme::{self, Theme, THEMES};
 use crate::helper::SignIn;
 use crate::links;
@@ -79,6 +80,19 @@ const IDLE: Duration = Duration::from_millis(250);
 /// How long a message in the bottom line stays once nothing depends on it.
 const SAID: Duration = Duration::from_secs(20);
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
+
+/// The address book's state.
+struct People {
+    list: Vec<Person>,
+    at: usize,
+    top: usize,
+    /// On a narrow screen, the card covers the list.
+    card: bool,
+    /// Set when drawn: whether the list and the card are side by side.
+    wide: bool,
+    /// Set when drawn: the first line of each person shown, and who it is.
+    rows: Vec<(u16, usize)>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pane {
@@ -407,6 +421,8 @@ pub struct App {
     nudge: bool,
     linking: Option<Linking>,
     settings: Option<Settings>,
+    /// The address book, open over the chats.
+    people: Option<People>,
     /// For whoever holds the window.
     wish: Option<Wish>,
     /// The network being unlinked, and whether its open connection has ended.
@@ -541,6 +557,7 @@ impl App {
             nudge: false,
             linking: None,
             settings: None,
+            people: None,
             wish: None,
             leaving: None,
             lost: [false; 3],
@@ -2239,6 +2256,169 @@ impl App {
         Ok(())
     }
 
+    fn open_people(&mut self) -> Result<()> {
+        self.rest();
+        let list = self.store.people()?;
+        let at = self.open.as_ref().and_then(|room| list.iter().position(|person| &person.room_id == room)).unwrap_or(0);
+        self.people = Some(People { list, at, top: 0, card: false, wide: true, rows: Vec::new() });
+        Ok(())
+    }
+
+    fn people_key(&mut self, key: Key) -> Result<()> {
+        let Some(people) = self.people.as_mut() else { return Ok(()) };
+        let last = people.list.len().saturating_sub(1);
+        match key {
+            Key::Up | Key::Char('k') => people.at = people.at.saturating_sub(1),
+            Key::Down | Key::Char('j') => people.at = (people.at + 1).min(last),
+            Key::Enter if !people.wide && !people.card && !people.list.is_empty() => people.card = true,
+            Key::Enter | Key::Char('o') => return self.open_person(),
+            Key::Char('c') => {
+                let Some(person) = people.list.get(people.at) else { return Ok(()) };
+                if person.phone.is_empty() {
+                    self.status = "WhatsApp did not give a number for this person".to_string();
+                } else {
+                    files::copy(&person.phone)?;
+                    self.status = "copied the number".to_string();
+                }
+            }
+            Key::Esc if people.card && !people.wide => people.card = false,
+            Key::Esc | Key::Char('P') => {
+                self.people = None;
+                self.rest();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn people_click(&mut self, x: u16, y: u16) -> Result<()> {
+        if let Some(key) = self.buttons.iter().find(|(spot, _)| y == spot.y && (spot.x..spot.x + spot.w).contains(&x)).map(|(spot, _)| spot.key) {
+            return self.key(key, Mods::default()).map(drop);
+        }
+        let Some(people) = self.people.as_mut() else { return Ok(()) };
+        if people.wide && x >= LIST_W {
+            return Ok(());
+        }
+        if let Some(&(_, index)) = people.rows.iter().find(|(top, _)| (*top..top + 2).contains(&y)) {
+            if index == people.at {
+                return self.people_key(Key::Enter);
+            }
+            people.at = index;
+        }
+        Ok(())
+    }
+
+    fn open_person(&mut self) -> Result<()> {
+        let Some(person) = self.people.as_ref().and_then(|people| people.list.get(people.at)).cloned() else { return Ok(()) };
+        self.people = None;
+        if self.chats.iter().any(|chat| chat.room_id == person.room_id) {
+            self.show(person.room_id)?;
+            self.pane = Pane::Thread;
+            return Ok(());
+        }
+        self.open_fresh(person.room_id, None)
+    }
+
+    fn draw_people(&mut self, buf: &mut Buffer, area: Rect) {
+        let look = self.theme();
+        let Some(mut people) = self.people.take() else { return };
+        people.wide = area.width >= TWO_PANES;
+        let (list, card) = if people.wide {
+            for y in area.top()..area.bottom() {
+                put(buf, LIST_W, y, "│", 1, Style::new().fg(look.rule));
+            }
+            (Rect { width: LIST_W, ..area }, Rect { x: LIST_W + 1, width: area.width - LIST_W - 1, ..area })
+        } else if people.card {
+            (Rect::ZERO, area)
+        } else {
+            (area, Rect::ZERO)
+        };
+        people.rows.clear();
+        if !list.is_empty() {
+            let title = " people ";
+            put(buf, list.x, list.y, title, title.len(), Style::new().fg(look.on_accent).bg(look.accent).add_modifier(Modifier::BOLD));
+            let count = people.list.len().to_string();
+            put(buf, list.x + title.len() as u16 + 1, list.y, &count, count.len(), Style::new().fg(look.dim));
+            let rows = Rect { y: list.y + 2, height: list.height.saturating_sub(2), ..list };
+            if people.list.is_empty() {
+                for (y, line) in (rows.y..rows.bottom()).zip(["no people yet", "", "they come from your", "WhatsApp contacts"]) {
+                    put(buf, rows.x + 1, y, line, usize::from(rows.width) - 1, Style::new().fg(look.dim));
+                }
+            }
+            let fits = usize::from(rows.height / 2).max(1);
+            people.top = people.top.clamp((people.at + 1).saturating_sub(fits), people.at);
+            for (slot, (index, person)) in people.list.iter().enumerate().skip(people.top).take(fits).enumerate() {
+                let y = rows.y + slot as u16 * 2;
+                let chosen = index == people.at;
+                if chosen {
+                    buf.set_style(Rect { y, height: 2.min(rows.bottom() - y), ..rows }, Style::new().bg(look.lift));
+                    for y in y..(y + 2).min(rows.bottom()) {
+                        put(buf, rows.x, y, "▌", 1, Style::new().fg(look.accent));
+                    }
+                }
+                people::draw(buf, (rows.x + 2, y), (4, 2.min(rows.bottom() - y)), look, &person.room_id);
+                let room = usize::from(rows.width.saturating_sub(8));
+                let style = if chosen { Style::new().fg(look.text).add_modifier(Modifier::BOLD) } else { Style::new().fg(look.text) };
+                put(buf, rows.x + 7, y, &cut(&one_line(&person.name), room), room, style);
+                if y + 1 < rows.bottom() {
+                    let under = if self.covered() {
+                        hidden(person.phone.width())
+                    } else {
+                        person.phone.clone()
+                    };
+                    put(buf, rows.x + 7, y + 1, &under, room, Style::new().fg(look.dim));
+                }
+                people.rows.push((y, index));
+            }
+        }
+        if let Some(person) = people.list.get(people.at).filter(|_| card.width >= 24 && card.height >= 10) {
+            self.draw_card(buf, card, person, people.wide);
+        }
+        self.people = Some(people);
+    }
+
+    /// One person: their picture, name, number, and what you can do.
+    fn draw_card(&mut self, buf: &mut Buffer, area: Rect, person: &Person, wide: bool) {
+        let look = self.theme();
+        let (x, y) = (area.x + 2, area.y + 2);
+        let beside = area.width >= 40;
+        let side = if beside { 16 } else { 8 };
+        people::draw(buf, (x, y), (side, side / 2), look, &person.room_id);
+        let (left, room) = if beside { (x + side + 3, usize::from(area.right().saturating_sub(x + side + 4))) } else { (x, usize::from(area.width - 4)) };
+        let top = if beside { y } else { y + side / 2 + 1 };
+        put(buf, left, top, &cut(&one_line(&person.name), room), room, Style::new().fg(people::color(look, &person.room_id)).add_modifier(Modifier::BOLD));
+        let label = match Net::ALL.into_iter().find(|net| net.owns(&person.room_id)) {
+            Some(Net::WhatsApp) => "on WhatsApp",
+            Some(Net::Instagram) => "on Instagram",
+            Some(Net::Messenger) => "on Messenger",
+            None => "",
+        };
+        put(buf, left, top + 1, label, room, Style::new().fg(look.dim));
+        let mut at = top + 3;
+        if !person.phone.is_empty() {
+            let phone = if self.covered() { hidden(person.phone.width()) } else { person.phone.clone() };
+            put(buf, left, at, &phone, room, Style::new().fg(look.text));
+            let copy_x = left + phone.width() as u16 + 2;
+            if usize::from(copy_x - left) + 6 <= room {
+                put(buf, copy_x, at, "c copy", 6, Style::new().fg(look.dim));
+                self.buttons.push((Choice { x: copy_x, y: at, w: 6, key: Key::Char('c') }, None));
+            }
+            at += 2;
+        }
+        let open = if self.chats.iter().any(|chat| chat.room_id == person.room_id) { "enter open chat" } else { "enter start a chat" };
+        let open_y = if beside { at.max(y + side / 2 + 1) } else { at };
+        if open_y >= area.bottom() {
+            return;
+        }
+        put(buf, left, open_y, open, room, Style::new().fg(look.accent));
+        self.buttons.push((Choice { x: left, y: open_y, w: open.len() as u16, key: Key::Char('o') }, None));
+        if !wide && open_y + 1 < area.bottom() {
+            let back = "esc list";
+            put(buf, left, open_y + 1, back, room, Style::new().fg(look.dim));
+            self.buttons.push((Choice { x: left, y: open_y + 1, w: back.len() as u16, key: Key::Esc }, None));
+        }
+    }
+
     fn open_fresh(&mut self, room: String, secret: Option<bool>) -> Result<()> {
         self.beginning = None;
         self.show(room.clone())?;
@@ -2495,6 +2675,8 @@ impl App {
             _ if self.beginning.is_some() => self.begin_key(key)?,
             _ if self.settings.is_some() && (mods.ctrl || mods.logo || mods.alt) => {}
             _ if self.settings.is_some() => self.settings_key(key)?,
+            _ if self.people.is_some() && (mods.ctrl || mods.logo || mods.alt) => {}
+            _ if self.people.is_some() => self.people_key(key)?,
             _ if self.recording.is_some() => self.record_key(key)?,
             Key::Esc if (self.speaker.playing() || self.video.is_some()) && self.compose.is_none() && self.viewing.is_none() => {
                 self.video = None;
@@ -2535,6 +2717,7 @@ impl App {
             Key::Char('b') if self.pane == Pane::List => self.status = "a new chat needs a live account".to_string(),
             Key::Char('?') => (self.help, self.help_page) = (true, (0, 0)),
             Key::Char(',') => self.open_settings(),
+            Key::Char('P') => self.open_people()?,
             // These change what is kept or heard, so one stray key only shows them.
             Key::Char('e') => self.open_settings_at(Setting::Seen),
             Key::Char('n') => self.open_settings_at(Setting::Nudge),
@@ -2665,6 +2848,9 @@ impl App {
         if self.settings.is_some() {
             return Ok(());
         }
+        if self.people.is_some() {
+            return self.people_key(if up { Key::Up } else { Key::Down });
+        }
         if self.list_area.contains((x, y).into()) {
             self.step(if up { -1 } else { 1 })
         } else {
@@ -2689,6 +2875,9 @@ impl App {
         }
         if self.settings.is_some() {
             return self.settings_click(x, y);
+        }
+        if self.people.is_some() {
+            return self.people_click(x, y);
         }
         // Two rows tall, so it is easy to hit.
         if self.eye.is_some_and(|(eye, top)| x >= eye && y <= top + 1) {
@@ -3027,6 +3216,11 @@ impl App {
             self.draw_status(buf, Rect { y: area.bottom() - 1, height: 1, ..area });
             return Ok(());
         }
+        if self.people.is_some() {
+            self.draw_people(buf, body);
+            self.draw_status(buf, Rect { y: area.bottom() - 1, height: 1, ..area });
+            return Ok(());
+        }
         let beside = area.width >= TWO_PANES && !(self.folded && self.pane == Pane::Thread && !self.typing && self.open.is_some());
         let (list, thread) = if beside {
             let thread = Rect { x: LIST_W + 1, width: area.width - LIST_W - 1, ..body };
@@ -3096,8 +3290,13 @@ impl App {
             x += w + 2;
         }
         // Clear of the eye's corner, which is two rows tall.
-        if x + 11 + EYE_W <= area.right() || (area.right() == LIST_W && x + 11 <= LIST_W) {
+        let fits = |x: u16, w: u16| x + w + EYE_W <= area.right() || (area.right() == LIST_W && x + w <= LIST_W);
+        if fits(x, 11) {
             self.button(buf, x, y, (Icon::Settings, "settings", Key::Char(',')));
+            x += 13;
+            if fits(x, 9) {
+                self.button(buf, x, y, (Icon::People, "people", Key::Char('P')));
+            }
         }
     }
 
@@ -3673,6 +3872,7 @@ impl App {
             ("cmd z", "undo. with shift, redo".to_string()),
             ("a", "attach a file".to_string()),
             ("s or click", "reply, react, or more".to_string()),
+            ("P", "people, your address book".to_string()),
             ("click a link", "open it. c in s copies it".to_string()),
             ("o", "open or play".to_string()),
             ("v", "record a voice note".to_string()),
@@ -3745,6 +3945,7 @@ impl App {
             (true, _, _, _, _, _, false) => "left/right more   s save   esc close ",
             (_, true, _, _, _, _, _) => "esc cancel ",
             _ if self.settings.is_some() => if short { "enter  esc " } else { "arrows move   enter change   esc done " },
+            _ if self.people.is_some() => if short { "enter  c  esc " } else { "enter open chat   c copy number   esc chats " },
             (_, _, true, _, _, _, true) => "enter  esc ",
             (_, _, true, _, _, _, false) => "enter send   esc stop ",
             (_, _, _, true, _, _, true) => "enter  esc ",
@@ -4642,7 +4843,6 @@ mod tests {
         press(app, &text.chars().map(|c| if c == ' ' { Key::Space } else { Key::Char(c) }).collect::<Vec<_>>());
     }
 
-    /// An app with one WhatsApp chat and a pretend live bridge.
     #[test]
     fn one_network_list_drops_its_mark() {
         let (mut app, _asks, _notes) = linked();
@@ -4660,6 +4860,64 @@ mod tests {
         assert!(shown.contains("▌ Ann") && !shown.contains("wa Ann"), "{shown}");
     }
 
+    #[test]
+    fn the_address_book_lists_people_and_opens_their_chat() {
+        let (mut app, _asks, _notes) = linked();
+        let people = json!([
+            {"id": "!wa/61400000002@s.whatsapp.net", "name": "Bo Chen", "phone": "+61400000002", "saved": true},
+            {"id": "!wa/61400000003@s.whatsapp.net", "name": "Cy", "phone": "+61400000003", "saved": false},
+            {"id": "!wa/1@s.whatsapp.net", "name": "Ann", "phone": "not a number", "saved": true},
+            {"id": "!wa/99@lid", "name": "Di", "saved": true},
+        ]);
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "people": people})).unwrap();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        let shown = screen(&mut app, 90, 30);
+        assert!(shown.contains("people  3"), "a stranger who never wrote stays out: {shown}");
+        assert!(!shown.contains("Cy") && !shown.contains("not a number"), "{shown}");
+        assert!(shown.contains("Ann") && shown.contains("Bo Chen") && shown.contains("Di"), "{shown}");
+        // Ann's chat was open, so the book opens on her. She has no number to copy.
+        app.key(Key::Char('c'), Mods::default()).unwrap();
+        assert!(app.status.contains("did not give a number"), "{}", app.status);
+        app.key(Key::Down, Mods::default()).unwrap();
+        let shown = screen(&mut app, 90, 30);
+        assert!(shown.contains("+61400000002") && shown.contains("on WhatsApp") && shown.contains("enter start a chat"), "{shown}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 90, 30).unwrap().save(format!("{path}/people.png")).unwrap();
+        }
+        app.key(Key::Char('c'), Mods::default()).unwrap();
+        assert_eq!(files::pasted().unwrap(), "+61400000002");
+        // A click on the open line starts the chat.
+        let (x, y) = app.buttons.iter().find(|(spot, _)| spot.key == Key::Char('o')).map(|(spot, _)| (spot.x, spot.y)).unwrap();
+        app.click(x, y).unwrap();
+        assert!(app.people.is_none());
+        assert_eq!(app.open.as_deref(), Some("!wa/61400000002@s.whatsapp.net"));
+        // Deleting the chat deletes the person too.
+        app.store.erase("!wa/61400000002@s.whatsapp.net", false).unwrap();
+        assert!(app.store.people().unwrap().iter().all(|person| person.name != "Bo Chen"));
+    }
+
+    #[test]
+    fn a_narrow_address_book_shows_the_card_on_its_own() {
+        let (mut app, _asks, _notes) = linked();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        let shown = screen(&mut app, 40, 20);
+        assert!(shown.contains("Ann") && !shown.contains("on WhatsApp"), "{shown}");
+        app.key(Key::Enter, Mods::default()).unwrap();
+        let shown = screen(&mut app, 40, 20);
+        assert!(shown.contains("on WhatsApp") && shown.contains("enter open chat"), "{shown}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 40, 20).unwrap().save(format!("{path}/person.png")).unwrap();
+        }
+        app.key(Key::Esc, Mods::default()).unwrap();
+        app.key(Key::Esc, Mods::default()).unwrap();
+        assert!(app.people.is_none());
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        app.key(Key::Enter, Mods::default()).unwrap();
+        app.key(Key::Enter, Mods::default()).unwrap();
+        assert!(app.people.is_none() && app.pane == Pane::Thread && app.open.as_deref() == Some("!wa/1@s.whatsapp.net"));
+    }
+
+    /// An app with one WhatsApp chat and a pretend live bridge.
     fn linked() -> (App, mpsc::Receiver<Ask>, mpsc::Sender<Note>) {
         let mut app = App::new(Store::in_memory().unwrap()).unwrap();
         let room = "!wa/1@s.whatsapp.net";

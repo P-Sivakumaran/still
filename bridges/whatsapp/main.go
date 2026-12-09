@@ -370,17 +370,41 @@ func (b *bridge) contactNames() {
 		return
 	}
 	rooms := object{}
-	for jid := range contacts {
+	var people []object
+	for jid, contact := range contacts {
 		person := b.canonical(jid)
 		name := b.name(person)
 		if name == "" {
 			name = b.name(jid)
 		}
-		if name != "" {
-			rooms[roomID(person)] = name
+		if name == "" {
+			continue
+		}
+		rooms[roomID(person)] = name
+		if own := b.client.Store.ID; own != nil && own.User == person.User {
+			continue
+		}
+		if card := personCard(person, name, contact); card != nil {
+			people = append(people, card)
 		}
 	}
+	if len(people) > 0 {
+		pipe.Deliver(object{"events": []object{}, "rooms": object{}, "people": people, "aliases": b.newAliases(), "me": b.me()})
+	}
 	b.deliver(nil, rooms)
+}
+
+// personCard is one entry of the address book. A number is shown only when WhatsApp gave one,
+// never a hidden id. saved is whether the person is in your phone's contacts.
+func personCard(person types.JID, name string, contact types.ContactInfo) object {
+	if person.IsBot() || person.Server == types.GroupServer || skipChat(person) {
+		return nil
+	}
+	card := object{"id": roomID(person), "name": name, "saved": contact.FullName != "" || contact.FirstName != ""}
+	if person.Server == types.DefaultUserServer {
+		card["phone"] = "+" + person.User
+	}
+	return card
 }
 
 // deliver returns once still has saved the batch. If still cannot, the process

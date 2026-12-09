@@ -34,6 +34,7 @@ pub enum Icon {
     Attach,
     Settings,
     Pinned,
+    People,
 }
 
 impl Icon {
@@ -70,7 +71,7 @@ pub fn half_of(c: char) -> Option<(&'static [&'static str; 16], u32)> {
 }
 
 /// In the order of `Icon`.
-static ART: [[&str; 16]; 19] = [
+static ART: [[&str; 16]; 20] = [
     // sending
     [
         "................",
@@ -432,6 +433,25 @@ static ART: [[&str; 16]; 19] = [
         "................",
         "................",
     ],
+    // people
+    [
+        "................",
+        "................",
+        ".....######.....",
+        "....#......#....",
+        "....#......#....",
+        "....#......#....",
+        "....#......#....",
+        ".....######.....",
+        "................",
+        "...##########...",
+        "..#..........#..",
+        ".#............#.",
+        ".#............#.",
+        ".##############.",
+        "................",
+        "................",
+    ],
 ];
 
 #[cfg(test)]
@@ -440,7 +460,7 @@ mod tests {
 
     #[test]
     fn icon_art_is_square_and_no_two_are_alike() {
-        assert_eq!(ART.len(), Icon::Pinned as usize + 1);
+        assert_eq!(ART.len(), Icon::People as usize + 1);
         for (n, art) in ART.iter().enumerate() {
             assert!(art.iter().all(|row| row.len() == 16 && row.bytes().all(|spot| spot == b'#' || spot == b'.')), "{n}");
             assert!(ART[..n].iter().all(|other| other != art), "{n}");

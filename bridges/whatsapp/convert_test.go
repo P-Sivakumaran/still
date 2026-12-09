@@ -142,3 +142,18 @@ func TestReceiptsComeOnlyFromOtherPeople(t *testing.T) {
 		t.Fatal("your own phone read something")
 	}
 }
+
+func TestAPersonCardShowsANumberOnlyWhenWhatsAppGaveOne(t *testing.T) {
+	phone := types.NewJID("61400000001", types.DefaultUserServer)
+	card := personCard(phone, "Ann", types.ContactInfo{FullName: "Ann Lee"})
+	if card["phone"] != "+61400000001" || card["saved"] != true || card["id"] != "!wa/61400000001@s.whatsapp.net" {
+		t.Fatal(card)
+	}
+	hidden := types.NewJID("123456789", types.HiddenUserServer)
+	if card := personCard(hidden, "Bo", types.ContactInfo{PushName: "Bo"}); card["phone"] != nil || card["saved"] != false {
+		t.Fatal("a hidden id became a number, or a stranger became a contact", card)
+	}
+	if personCard(types.NewJID("1203630", types.GroupServer), "Club", types.ContactInfo{}) != nil {
+		t.Fatal("a group became a person")
+	}
+}
