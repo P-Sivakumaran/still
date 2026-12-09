@@ -30,6 +30,7 @@ apply() {
   ditto "$root/client/target/release/Still.app" "$dest.new" || return 1
   codesign --verify --strict --deep "$dest.new" || return 1
   # The new copy is complete. Quit the one that is open, then put it in place.
+  echo "open copies: $(pgrep -x still | tr '\n' ' ')(parent $PPID)"
   if pgrep -x still >/dev/null 2>&1; then
     killall still || true
     i=0
@@ -39,6 +40,7 @@ apply() {
     done
     killall -9 still 2>/dev/null || true
   fi
+  echo "left open: $(pgrep -x still | tr '\n' ' ')"
   rm -rf "$dest" || return 1
   mv "$dest.new" "$dest" || return 1
   open "$dest" || return 1

@@ -132,12 +132,25 @@ func missed(evt *events.UndecryptableMessage, r resolver) object {
 	if evt.Info.Sender.IsBot() {
 		return missedAnswer(evt, r)
 	}
-	if skipChat(evt.Info.Chat) || evt.UnavailableType != events.UnavailableTypeViewOnce {
+	if skipChat(evt.Info.Chat) || evt.DecryptFailMode == events.DecryptFailHide {
 		return nil
 	}
-	image := &waE2E.ImageMessage{}
-	return convert(&events.Message{Info: evt.Info, IsViewOnce: true, Message: &waE2E.Message{ImageMessage: image}}, r)
+	if evt.UnavailableType == events.UnavailableTypeViewOnce {
+		image := &waE2E.ImageMessage{}
+		return convert(&events.Message{Info: evt.Info, IsViewOnce: true, Message: &waE2E.Message{ImageMessage: image}}, r)
+	}
+	// Some messages, such as login codes, go to the phone only. A note says one came.
+	// The real message takes the note's place if it arrives later.
+	text := phoneOnly
+	out := convert(&events.Message{Info: evt.Info, Message: &waE2E.Message{Conversation: &text}}, r)
+	if out != nil {
+		out["content"] = object{"msgtype": "m.notice", "body": phoneOnly}
+		out["still.newness"] = int64(-1)
+	}
+	return out
 }
+
+const phoneOnly = "a message only your phone can show"
 
 func contentOf(msg *waE2E.Message, viewOnce bool) (object, *waE2E.ContextInfo) {
 	media := func(msgtype, fallback, caption, mime string, size uint64, seconds uint32, thumb []byte, once bool) object {

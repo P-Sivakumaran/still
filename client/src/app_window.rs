@@ -1028,10 +1028,11 @@ impl ApplicationHandler<UserEvent> for MenuHost {
             Ok(false) => {}
             Err(err) => return self.stop(event_loop, err),
         }
-        if let Some(Ok(Some(_))) = self.updating.as_mut().map(Child::try_wait) {
-            // A good update ends this copy, so one that came back failed.
+        if let Some(Ok(Some(done))) = self.updating.as_mut().map(Child::try_wait) {
+            // A good update ends this copy. If this copy is still here, say what the script said.
             self.updating = None;
-            self.app.set_status("update failed. nothing changed".to_string());
+            let said = if done.success() { "updated, but this copy stayed open. quit still and open it again" } else { "update failed. nothing changed" };
+            self.app.set_status(said.to_string());
             if let Err(err) = self.refresh_menu() {
                 return self.stop(event_loop, err);
             }
