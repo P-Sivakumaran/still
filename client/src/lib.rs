@@ -19,6 +19,7 @@ pub mod input;
 pub mod login;
 pub mod media;
 pub mod parse;
+pub mod people;
 pub mod place;
 pub mod present;
 pub mod preview;

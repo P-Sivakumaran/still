@@ -24,6 +24,7 @@ Photos you send as JPEG or PNG are re-encoded without location, time, or camera 
 
 - **Messages** are in an SQLCipher database. Each network's login is in its own encrypted file. The keys are random and live in the macOS Keychain.
 - **Who has seen your messages** is kept as one line per person per chat. You can turn it off in settings, which also erases it.
+- **Your address book** keeps each WhatsApp contact's name and number, in the same database as messages. WhatsApp already gives these to the linked device, so nothing new is asked for. A number is shown only when WhatsApp gave one. Deleting a chat deletes that person's entry.
 - **Pins, mutes, archives, and unread marks** are local. The network isn't told. Reading a WhatsApp chat on your phone also marks it read here.
 - **Drafts and unsent messages** are only in memory, and go when still quits.
 - **Viewed media** is only in memory. Sound is the exception: it plays from a private temporary file that is removed afterwards.

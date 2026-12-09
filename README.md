@@ -17,6 +17,7 @@ It talks to each network directly from your Mac. There is no server of ours, no 
 - Posts and reels people share, with their picture. Instagram reels play when you click them.
 - Polls, events, contacts, and invites as text. You answer those on your phone.
 - Links you can click to open in your browser, or copy on their own.
+- An address book of your WhatsApp contacts, each with a small pixel picture, a number you can copy, and their chat one key away.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
 - Pin, mute, archive, and drafts, which stay on your Mac.
@@ -62,6 +63,7 @@ Everything can be clicked. These are the keys worth knowing:
 | `\` | fold the chat list |
 | `x` | hide or show messages |
 | `,` | settings |
+| `P` | people, your address book |
 | `?` | every other key |
 
 ## Privacy

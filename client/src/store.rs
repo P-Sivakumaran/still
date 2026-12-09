@@ -9,6 +9,16 @@ use std::fs;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Someone in the address book.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    /// Their direct chat's id, which may not have any messages yet.
+    pub room_id: String,
+    pub name: String,
+    /// `+` and digits, or empty when the network does not say.
+    pub phone: String,
+}
+
 pub struct Chat {
     pub room_id: String,
     pub name: String,
@@ -82,6 +92,7 @@ const BRIDGE_TABLES: &str = "CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIM
     CREATE TABLE IF NOT EXISTS others (room_id TEXT PRIMARY KEY, n INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS receipts (room_id TEXT NOT NULL, person TEXT NOT NULL, reached INTEGER NOT NULL,
         seen INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (room_id, person)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS people (room_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, saved INTEGER NOT NULL);
     INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);";
 
 /// What a person chose about one chat. Each is kept as a setting that ends with the chat's id.
@@ -301,7 +312,7 @@ impl Store {
     pub fn erase(&self, id: &str, whole: bool) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let hit = |column: &str| if whole { format!("substr({column}, 1, length(?1)) = ?1") } else { format!("{column} = ?1") };
-        for table in ["events", "rooms", "seen", "others", "receipts", "room_features"] {
+        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people"] {
             tx.execute(&format!("DELETE FROM {table} WHERE {}", hit("room_id")), [id])?;
         }
         for name in CHOICES {
@@ -416,6 +427,20 @@ impl Store {
                 )?;
             }
         }
+        // A person is kept under the id of their chat with you, so deleting the chat deletes them.
+        for person in batch["people"].as_array().into_iter().flatten() {
+            let text = |key: &str| person[key].as_str().map(printable).unwrap_or_default();
+            let (room_id, name) = (text("id"), text("name"));
+            if !room_id.starts_with('!') || name.is_empty() {
+                continue;
+            }
+            let phone = Some(text("phone")).filter(|phone| phone.starts_with('+') && phone[1..].bytes().all(|b| b.is_ascii_digit())).unwrap_or_default();
+            tx.execute(
+                "INSERT INTO people (room_id, name, phone, saved) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(room_id) DO UPDATE SET name = excluded.name, phone = excluded.phone, saved = excluded.saved",
+                (room_id, name, phone, person["saved"] == true),
+            )?;
+        }
         if let Some(me) = batch["me"].as_str().filter(|me| !me.is_empty()) {
             tx.execute("INSERT OR IGNORE INTO me (sender) VALUES (?1)", [me])?;
         }
@@ -432,6 +457,7 @@ impl Store {
                 tx.execute("UPDATE OR IGNORE rooms SET room_id = replace(room_id, ?1, ?2) WHERE instr(room_id, ?1)", (hidden, phone))?;
             }
             move_choices(&tx, &format!("!{hidden}"), &format!("!{phone}"))?;
+            tx.execute("UPDATE OR REPLACE people SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
             // Or one person would count twice.
             tx.execute(
                 "UPDATE OR REPLACE receipts SET room_id = replace(room_id, ?1, ?2), person = replace(person, ?1, ?2)
@@ -589,6 +615,20 @@ impl Store {
     }
 
     /// Chats with the newest first.
+    /// Everyone you saved in a network's contacts, and everyone you have a direct chat with.
+    pub fn people(&self) -> Result<Vec<Person>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT room_id, name, phone FROM people WHERE saved OR room_id IN (SELECT room_id FROM rooms)
+             UNION ALL
+             SELECT room_id, name, '' FROM rooms WHERE room_id NOT IN (SELECT room_id FROM people) AND (room_id LIKE '!wa/%@s.whatsapp.net' OR room_id LIKE '!wa/%@lid')",
+        )?;
+        let mut people = stmt
+            .query_map([], |row| Ok(Person { room_id: row.get(0)?, name: row.get(1)?, phone: row.get(2)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        people.sort_by_cached_key(|person| (person.name.to_lowercase(), person.room_id.clone()));
+        Ok(people)
+    }
+
     pub fn chats(&self) -> Result<Vec<Chat>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.room_id, COALESCE(r.name, ''), COUNT(*) FROM events e LEFT JOIN rooms r ON r.room_id = e.room_id
