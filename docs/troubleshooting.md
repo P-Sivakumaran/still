@@ -11,7 +11,7 @@ Messages at the bottom of the screen say what happened and what to press. This p
 | "WhatsApp unlinked this device" | still was removed from Linked devices on your phone, or WhatsApp dropped it. | Link again with `w`. Saved messages stay on your Mac. |
 | "WhatsApp temporarily banned this account" | WhatsApp has limited your account. | Stop using still with that account. See the warning in the [README](../README.md). |
 | "WhatsApp needs a newer bridge" | WhatsApp changed something still depends on. | Pull the latest still and update. If that doesn't fix it, [open an issue](https://github.com/P-Sivakumaran/still/issues). |
-| "Encrypted Messenger chats are off on this Mac" | Facebook didn't accept this Mac for encrypted chats yet, or refused that connection. Plain Messenger chats keep working. | Wait: still tries again on its own, every 5 minutes at first, then up to once an hour. If it says Facebook did not trust this sign-in, unlink Messenger and link it again. Encrypted messages that arrive while it's off reach your phone but not still. |
+| "Encrypted Messenger chats are off on this Mac" | Facebook didn't accept this Mac for encrypted chats yet, or refused that connection. Plain Messenger chats keep working. | Wait: still tries again on its own, every 5 minutes at first, then up to once an hour. If it says Facebook did not trust this sign-in, unlink Messenger and link it again. If Facebook never accepted this Mac, encrypted messages from that time reach your phone but not still. |
 
 ## Messages
 

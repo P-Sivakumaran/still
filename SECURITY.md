@@ -59,7 +59,7 @@ There are no notification banners, because macOS stores their text outside still
 - **You can copy the login from your browser instead.** still clears the clipboard after reading it, but a clipboard history app may keep a copy.
 - **still looks like a Chrome browser to Meta.** If Meta refuses the connection, still stops instead of retrying.
 - **Meta can read chats that aren't end-to-end encrypted.** That includes ordinary Instagram messages and many Messenger groups.
-- **Linking Messenger adds a device to your account.** Your contacts may be told. Encrypted chats are never sent as plain text.
+- **Linking Messenger adds a device to your account.** Your contacts may be told. If Facebook refuses this Mac for encrypted chats while linking, still keeps plain chats working and tries to add the device again later, on its own, while it is running. Encrypted chats are never sent as plain text.
 - **Your Messenger PIN opens old encrypted chats.** still sends it once and doesn't save it. Meta allows a limited number of wrong tries.
 - **Previews may download when a message arrives,** only from Meta's own servers. That includes the picture of a shared post. No picture of a shared story is kept, because stories go away.
 - **Playing a shared Instagram reel asks Instagram for it as you,** like opening it on the website. It only happens when you click, whatever "media in chats" says.

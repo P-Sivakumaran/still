@@ -94,7 +94,7 @@ type bridge struct {
 	// pinLeft is the tries Messenger reported. historyOn means this Mac is already enrolled.
 	pinLeft    *int
 	historyOn  atomic.Bool
-	historyAsk bool
+	historyAsk atomic.Bool
 }
 
 func run(mode, dir string) error {
@@ -301,11 +301,6 @@ func (b *bridge) openSecret(client *messagix.Client, round int) error {
 		}
 		b.mu.Unlock()
 		return fmt.Errorf("%w: %w", errNoSecret, err)
-	}
-	b.secretUpAgain()
-	if !b.historyOn.Load() && !b.historyAsk {
-		b.historyAsk = true
-		emit(object{"type": "pin"})
 	}
 	return nil
 }
@@ -556,7 +551,12 @@ func (b *bridge) handleSecret(evt any) bool {
 	case *events.Receipt:
 		b.secretReceipt(evt)
 	case *events.Connected:
+		// Only now has Messenger accepted the encrypted connection.
 		b.up(&b.secretUp, true)
+		b.secretUpAgain()
+		if !b.historyOn.Load() && b.historyAsk.CompareAndSwap(false, true) {
+			emit(object{"type": "pin"})
+		}
 	case *events.Disconnected, *events.KeepAliveTimeout:
 		b.up(&b.secretUp, false)
 	case *events.KeepAliveRestored:
