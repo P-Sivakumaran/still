@@ -17,22 +17,22 @@
   <a href="https://liberapay.com/YOUR_LIBERAPAY_NAME"><img src="https://img.shields.io/badge/Liberapay-support-f0c448?style=flat-square&logo=liberapay&labelColor=100e0a" alt="Liberapay"></a>
 -->
 
-WhatsApp, Instagram, and Messenger, drawn in pixels. It runs in the Mac menu bar, window, or terminal.
+WhatsApp, Instagram, Messenger, and Telegram, drawn in pixels. It runs in the Mac menu bar, window, or terminal.
 
 ![One window in six themes](docs/images/themes.png)
 
 > [!WARNING]
-> still is unofficial. WhatsApp, Instagram, and Messenger don't allow third-party apps, and they can lock or ban an account that uses one. Don't link an account you can't afford to lose.
+> still is unofficial. WhatsApp, Instagram, and Messenger don't allow third-party apps, and they can lock or ban an account that uses one. Telegram allows them, but can limit an account that looks automated. Don't link an account you can't afford to lose.
 
 ## What it does
 
-- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only.
+- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. Telegram is text for now: replies, edits, and unsend, with media named in brackets.
 - Photos, GIFs, stickers, and video inside the chat, in full color or in the theme's palette. You choose what loads by itself. Click one to fill the screen. A video plays first, and a second click enlarges it.
 - Maps for shared places, and PDFs you can page through.
 - Posts and reels people share, with their picture. Instagram reels play when you click them.
 - Polls, events, contacts, and invites as text. You answer those on your phone.
 - Links you can click to open in your browser, or copy on their own.
-- An address book of everyone you talk to on WhatsApp, Instagram, and Messenger. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
+- An address book of everyone you talk to on WhatsApp, Instagram, Messenger, and Telegram. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
 - Pin, mute, archive, and drafts, which stay on your Mac.
@@ -115,4 +115,4 @@ still is free and has no ads, accounts, or tracking. If it's useful to you, a st
 
 [AGPL-3.0-or-later](LICENSE).
 
-still is built on [whatsmeow](https://github.com/tulir/whatsmeow), [mautrix-meta](https://github.com/mautrix/meta), [Ratatui](https://ratatui.rs), [SQLCipher](https://www.zetetic.net/sqlcipher/), and [GNU Unifont](https://unifoundry.com/unifont/). It isn't affiliated with Meta, WhatsApp, Instagram, or Messenger.
+still is built on [whatsmeow](https://github.com/tulir/whatsmeow), [mautrix-meta](https://github.com/mautrix/meta), [gotd](https://github.com/gotd/td), [Ratatui](https://ratatui.rs), [SQLCipher](https://www.zetetic.net/sqlcipher/), and [GNU Unifont](https://unifoundry.com/unifont/). It isn't affiliated with Meta, WhatsApp, Instagram, or Messenger.

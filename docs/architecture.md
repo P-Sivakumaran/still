@@ -7,7 +7,8 @@ still is two kinds of program: one app, and one bridge per network.
            │                                           │
  WhatsApp ◄┼─► still-whatsapp  ─┐                      │
  Instagram◄┼─► still-instagram ─┼─ pipe ─► still ─► messages.db
- Messenger◄┼─► still-messenger ─┘   (JSON lines)      │  (SQLCipher)
+ Messenger◄┼─► still-messenger ─┤   (JSON lines)      │  (SQLCipher)
+ Telegram ◄┼─► still-telegram  ─┘                      │
            │   each in a sandbox                       │
            └───────────────────────────────────────────┘
 ```
@@ -29,6 +30,8 @@ So all three ways of opening still are the same screen, tested once. Tests can s
 
 - WhatsApp is built on [whatsmeow](https://github.com/tulir/whatsmeow).
 - Instagram and Messenger are built on [mautrix-meta](https://github.com/mautrix/meta).
+- Telegram is built on [gotd](https://github.com/gotd/td).
+- `scripts/nets.sh` lists the bridges that are built and shipped.
 - `bridges/pipe` is the code they share.
 
 Each bridge runs inside a macOS sandbox, `client/src/whatsapp.sb`. A bridge can read and write only its own folder, and connect out only on port 443. It can't start programs, listen for connections, or read your home folder. Build checks fail if code for typing, presence, or read receipts gets in, except the one WhatsApp read receipt you have to turn on.
