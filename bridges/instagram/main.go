@@ -443,10 +443,27 @@ func (b *bridge) syncChat(ctx context.Context, id string, listed bool) error {
 	return b.saved.setChat(ctx, id, chat{long: thread.ThreadID, key: thread.ThreadKey, seen: seen})
 }
 
+// directCard is the address book's entry for the one person in a direct chat, with their
+// username. Groups have none.
+func directCard(thread *slidetypes.ThreadInfo) object {
+	if thread.IsGroup || len(thread.Users) != 1 || thread.Users[0] == nil {
+		return nil
+	}
+	user := thread.Users[0]
+	card := object{"id": roomID(thread.ID), "name": nameOf(user), "saved": false}
+	if user.Username != "" {
+		card["handle"] = "@" + user.Username
+	}
+	return card
+}
+
 // readers says how many other people a chat has, and how far each of them has read.
 func (b *bridge) readers(thread *slidetypes.ThreadInfo) {
 	if thread.IsGroup && len(thread.Users) > 0 {
 		pipe.Deliver(object{"events": []object{}, "others": object{roomID(thread.ID): len(thread.Users)}})
+	}
+	if card := directCard(thread); card != nil {
+		pipe.Deliver(object{"events": []object{}, "people": []object{card}})
 	}
 	for _, r := range thread.SlideReadReceipts {
 		b.hear(thread.ID, r, !thread.IsGroup)

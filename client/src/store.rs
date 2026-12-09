@@ -57,6 +57,22 @@ pub struct Person {
     pub checked: i64,
     /// What you wrote about them. It never leaves this Mac.
     pub note: String,
+    /// Their username, as `@name`, on networks that have one.
+    pub handle: String,
+    /// The same person on other networks, joined to this card by you.
+    pub also: Vec<Person>,
+}
+
+impl Person {
+    /// The photo to show: their own, or one from a card joined to theirs.
+    pub fn face(&self) -> &str {
+        std::iter::once(self).chain(&self.also).map(|person| person.levels.as_str()).find(|levels| is_face(levels)).unwrap_or("")
+    }
+
+    /// Everyone on this card: the person, then those joined to them.
+    pub fn everyone(&self) -> impl Iterator<Item = &Person> {
+        std::iter::once(self).chain(&self.also)
+    }
 }
 
 pub struct Chat {
@@ -134,10 +150,21 @@ const BRIDGE_TABLES: &str = "CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIM
         seen INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (room_id, person)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS people (room_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, saved INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS notes (room_id TEXT PRIMARY KEY, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS joins (room_id TEXT PRIMARY KEY, main TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS faces (room_id TEXT PRIMARY KEY, about TEXT NOT NULL, picture TEXT NOT NULL, levels TEXT NOT NULL, checked INTEGER NOT NULL);
     INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
     DELETE FROM faces WHERE levels = '' AND NOT EXISTS (SELECT 1 FROM settings WHERE name = 'faces-asked-directly');
     INSERT OR IGNORE INTO settings VALUES ('faces-asked-directly', 'yes');";
+
+/// The tables the bridges write to, and columns added to them since.
+fn bridge_tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(BRIDGE_TABLES)?;
+    let handle: i64 = conn.query_row("SELECT count(*) FROM pragma_table_info('people') WHERE name = 'handle'", [], |row| row.get(0))?;
+    if handle == 0 {
+        conn.execute_batch("ALTER TABLE people ADD COLUMN handle TEXT NOT NULL DEFAULT ''")?;
+    }
+    Ok(())
+}
 
 /// What a person chose about one chat. Each is kept as a setting that ends with the chat's id.
 pub const CHOICES: [&str; 3] = ["mute:", "pin:", "archive:"];
@@ -192,7 +219,7 @@ impl Store {
                  PRAGMA busy_timeout = 10000;
                  PRAGMA journal_mode = DELETE;",
             )
-            .and_then(|()| conn.execute_batch(BRIDGE_TABLES))
+            .and_then(|()| bridge_tables(&conn))
             .context("the saved messages do not open with this key")?;
         }
         conn.execute_batch(
@@ -225,7 +252,7 @@ impl Store {
     /// The same tables with no file, for the demo and for tests.
     pub fn in_memory() -> Result<Self> {
         let store = Self::open_with(Path::new(":memory:"), None)?;
-        store.conn.execute_batch(BRIDGE_TABLES)?;
+        bridge_tables(&store.conn)?;
         store.start_read_marks()?;
         Ok(store)
     }
@@ -356,9 +383,11 @@ impl Store {
     pub fn erase(&self, id: &str, whole: bool) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let hit = |column: &str| if whole { format!("substr({column}, 1, length(?1)) = ?1") } else { format!("{column} = ?1") };
-        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people", "faces", "notes"] {
+        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people", "faces", "notes", "joins"] {
             tx.execute(&format!("DELETE FROM {table} WHERE {}", hit("room_id")), [id])?;
         }
+        // Those joined to a deleted card stand on their own again.
+        tx.execute(&format!("DELETE FROM joins WHERE {}", hit("main")), [id])?;
         for name in CHOICES {
             tx.execute(&format!("DELETE FROM settings WHERE substr(name, 1, {0}) = '{name}' AND {1}", name.len(), hit(&format!("substr(name, {})", name.len() + 1))), [id])?;
         }
@@ -525,10 +554,11 @@ impl Store {
                 continue;
             }
             let phone = Some(text("phone")).filter(|phone| phone.starts_with('+') && phone[1..].bytes().all(|b| b.is_ascii_digit())).unwrap_or_default();
+            let handle = Some(text("handle")).filter(|handle| handle.starts_with('@') && handle.len() <= 64 && !handle.contains(' ')).unwrap_or_default();
             tx.execute(
-                "INSERT INTO people (room_id, name, phone, saved) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(room_id) DO UPDATE SET name = excluded.name, phone = excluded.phone, saved = excluded.saved",
-                (room_id, name, phone, person["saved"] == true),
+                "INSERT INTO people (room_id, name, phone, saved, handle) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(room_id) DO UPDATE SET name = excluded.name, phone = excluded.phone, saved = excluded.saved, handle = excluded.handle",
+                (room_id, name, phone, person["saved"] == true, handle),
             )?;
         }
         // A face is an about line and a small picture. Without levels, the picture kept is still right.
@@ -572,6 +602,8 @@ impl Store {
             tx.execute("UPDATE OR REPLACE people SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
             tx.execute("UPDATE OR REPLACE faces SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
             tx.execute("UPDATE OR REPLACE notes SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
+            tx.execute("UPDATE OR REPLACE joins SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
+            tx.execute("UPDATE joins SET main = '!' || ?2 WHERE main = '!' || ?1", (hidden, phone))?;
             // Or one person would count twice.
             tx.execute(
                 "UPDATE OR REPLACE receipts SET room_id = replace(room_id, ?1, ?2), person = replace(person, ?1, ?2)
@@ -747,15 +779,16 @@ impl Store {
     /// Everyone you saved in a network's contacts, and everyone you have a direct chat with.
     pub fn people(&self) -> Result<Vec<Person>> {
         let mut stmt = self.conn.prepare(
-            "SELECT room_id, name, phone, coalesce(about, ''), coalesce(picture, ''), coalesce(levels, ''), coalesce(checked, 0), coalesce(notes.text, '')
-             FROM (SELECT room_id, name, phone FROM people WHERE saved OR room_id IN (SELECT room_id FROM rooms)
+            "SELECT room_id, name, phone, coalesce(about, ''), coalesce(picture, ''), coalesce(levels, ''), coalesce(checked, 0), coalesce(notes.text, ''),
+                    handle, coalesce(joins.main, '')
+             FROM (SELECT room_id, name, phone, handle FROM people WHERE saved OR room_id IN (SELECT room_id FROM rooms)
                    UNION ALL
-                   SELECT room_id, name, '' FROM rooms WHERE room_id NOT IN (SELECT room_id FROM people) AND (room_id LIKE '!wa/%@s.whatsapp.net' OR room_id LIKE '!wa/%@lid'))
-             LEFT JOIN faces USING (room_id) LEFT JOIN notes USING (room_id)",
+                   SELECT room_id, name, '', '' FROM rooms WHERE room_id NOT IN (SELECT room_id FROM people) AND (room_id LIKE '!wa/%@s.whatsapp.net' OR room_id LIKE '!wa/%@lid'))
+             LEFT JOIN faces USING (room_id) LEFT JOIN notes USING (room_id) LEFT JOIN joins USING (room_id)",
         )?;
-        let mut people = stmt
+        let rows = stmt
             .query_map([], |row| {
-                Ok(Person {
+                Ok((row.get::<_, String>(9)?, Person {
                     room_id: row.get(0)?,
                     name: row.get(1)?,
                     phone: row.get(2)?,
@@ -764,11 +797,40 @@ impl Store {
                     levels: row.get(5)?,
                     checked: row.get(6)?,
                     note: row.get(7)?,
-                })
+                    handle: row.get(8)?,
+                    also: Vec::new(),
+                }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // A card you joined to another goes inside it. Should the other be gone, it stands alone.
+        let (joined, alone): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(main, _)| !main.is_empty());
+        let mut people: Vec<Person> = alone.into_iter().map(|(_, person)| person).collect();
+        for (main, person) in joined {
+            match people.iter_mut().find(|card| card.room_id == main) {
+                Some(card) => card.also.push(person),
+                None => people.push(person),
+            }
+        }
         people.sort_by_cached_key(|person| (person.name.to_lowercase(), person.room_id.clone()));
         Ok(people)
+    }
+
+    /// Puts someone on another person's card, with everyone already on theirs.
+    pub fn join(&self, room_id: &str, main: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let main: String = tx.query_row("SELECT main FROM joins WHERE room_id = ?1", [main], |row| row.get(0)).optional()?.unwrap_or_else(|| main.to_string());
+        if main == room_id {
+            return Ok(());
+        }
+        tx.execute("INSERT OR REPLACE INTO joins (room_id, main) VALUES (?1, ?2)", (room_id, &main))?;
+        tx.execute("UPDATE joins SET main = ?2 WHERE main = ?1", (room_id, &main))?;
+        Ok(tx.commit()?)
+    }
+
+    /// Takes someone off the card they were joined to.
+    pub fn separate(&self, room_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM joins WHERE room_id = ?1", [room_id])?;
+        Ok(())
     }
 
     pub fn chats(&self) -> Result<Vec<Chat>> {
@@ -926,6 +988,38 @@ fn restrict_file(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_you_join_share_one_card_until_separated() {
+        let mut store = Store::in_memory().unwrap();
+        let people = serde_json::json!([
+            {"id": "!wa/1@s.whatsapp.net", "name": "Ann", "phone": "+1", "saved": true},
+            {"id": "!ig/5", "name": "Ann Lee", "handle": "@ann.lee", "saved": false},
+            {"id": "!fb/7", "name": "Ann L", "handle": "no at sign", "saved": false},
+        ]);
+        let rooms = serde_json::json!({"!ig/5": "Ann Lee", "!fb/7": "Ann L"});
+        store.import_bridge(&serde_json::json!({"events": [], "rooms": rooms, "people": people})).unwrap();
+        let book = store.people().unwrap();
+        assert_eq!(book.len(), 3);
+        assert_eq!(book.iter().find(|person| person.room_id == "!ig/5").unwrap().handle, "@ann.lee");
+        assert_eq!(book.iter().find(|person| person.room_id == "!fb/7").unwrap().handle, "");
+        store.join("!ig/5", "!wa/1@s.whatsapp.net").unwrap();
+        // Joining onto someone already joined goes to their card.
+        store.join("!fb/7", "!ig/5").unwrap();
+        let book = store.people().unwrap();
+        assert_eq!(book.len(), 1);
+        let rooms: Vec<&str> = book[0].everyone().map(|person| person.room_id.as_str()).collect();
+        assert_eq!(rooms, ["!wa/1@s.whatsapp.net", "!ig/5", "!fb/7"]);
+        // Joining a card onto one of its own changes nothing.
+        store.join("!wa/1@s.whatsapp.net", "!fb/7").unwrap();
+        let book = store.people().unwrap();
+        assert_eq!((book.len(), book[0].room_id.as_str(), book[0].also.len()), (1, "!wa/1@s.whatsapp.net", 2));
+        store.separate("!ig/5").unwrap();
+        assert_eq!(store.people().unwrap().len(), 2);
+        // Deleting the main chat leaves the others on their own.
+        store.erase("!wa/1@s.whatsapp.net", false).unwrap();
+        assert!(store.people().unwrap().iter().all(|person| person.also.is_empty()));
+    }
 
     #[test]
     fn what_you_share_with_someone_comes_from_their_messages() {

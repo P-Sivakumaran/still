@@ -214,3 +214,15 @@ func TestAReelIsKeptAsItsNumber(t *testing.T) {
 		}
 	}
 }
+
+func TestADirectChatIsOnePersonInTheAddressBook(t *testing.T) {
+	ann := &slidetypes.User{FullName: "Ann Lee", Username: "ann.lee"}
+	card := directCard(&slidetypes.ThreadInfo{ID: "5", Users: []*slidetypes.User{ann}})
+	if card == nil || card["name"] != "Ann Lee" || card["handle"] != "@ann.lee" || card["id"] != roomID("5") {
+		t.Errorf("%v", card)
+	}
+	group := &slidetypes.ThreadInfo{ID: "6", IsGroup: true, Users: []*slidetypes.User{ann, {Username: "bo"}}}
+	if directCard(group) != nil {
+		t.Error("a group became a person")
+	}
+}
