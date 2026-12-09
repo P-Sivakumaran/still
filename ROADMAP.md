@@ -16,6 +16,7 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
   - Each person needs their own API ID and hash from my.telegram.org. still never embeds another app's keys.
 - **Signal.** `go.mau.fi/mautrix-signal/pkg/signalmeow` needs `libsignal_ffi.a`, built from Rust at the libsignal commit the module pins (`10415b1c` for the version checked). That bridge alone needs `CGO_ENABLED=1`.
   - still builds libsignal from source. It never downloads a prebuilt binary.
+  - The spike built `libsignal_ffi.a` (130 MB) at that commit with the installed Rust in 7.5 minutes, so the build needs caching.
 - **iMessage.** `~/Library/Messages/chat.db` is protected by Full Disk Access, and this shell has none, so the live spike is still open. The owner must grant Full Disk Access to Still.app, and the Messages Automation prompt for sending.
   - The app is signed ad hoc, and macOS ties those grants to the exact build. So a stable signing identity (a local self-signed certificate) has to come first, or every update drops the grant.
 
@@ -35,10 +36,10 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 
 ### M0: groundwork for more networks. Branch `feat/networks-groundwork`
 - [x] Plan file
-- [ ] `Net::ALL` used everywhere, with no fixed count. Account keys `1` to `9` have a bounds check.
-- [ ] Build scripts take the bridge list from one place: build, copy, codesign, and checksum exceptions.
-- [ ] Each bridge picks its sandbox profile. The default stays `whatsapp.sb`.
-- [ ] Test: six accounts fit the 32-column panel.
+- [x] `Net::ALL` used everywhere, with no fixed count (`Net::COUNT`). Account keys go through `Net::numbered`, which checks bounds.
+- [x] Build scripts take the bridge list from `scripts/nets.sh`: build, copy, codesign, and checksum exceptions. A test keeps it equal to `Net::ALL`.
+- [x] Each bridge picks its sandbox profile (`Net::sandbox`). The default stays `whatsapp.sb`.
+- [x] Test: number keys pick only networks that exist, and links are indexed by network.
 
 ### M1: Telegram, linking and text. Branch `feat/telegram`
 - [ ] `bridges/telegram` with gotd. `session.db` is encrypted, the same way as the other bridges.
