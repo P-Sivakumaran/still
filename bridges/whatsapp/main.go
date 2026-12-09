@@ -108,6 +108,7 @@ func run(mode, dir string) error {
 	go pipe.Serve(b.send)
 	go b.tellRead()
 	go b.resendHistory()
+	go b.faces()
 	for item := range codes {
 		switch item.Event {
 		case "code":
@@ -141,6 +142,8 @@ type bridge struct {
 	retries map[types.MessageID]chan *events.MediaRetry
 	// After the phone fails to answer, others wait instead of each waiting in turn.
 	quietUntil time.Time
+	// People still asked for a face since the bridge started.
+	faced sync.Map
 }
 
 // newAliases pairs each hidden id with its phone number, once per run. still
@@ -249,6 +252,10 @@ func (b *bridge) handle(evt any) bool {
 		}
 	case *events.MediaRetry:
 		b.answerRetry(evt)
+	case *events.Picture:
+		b.pictureChanged(b.canonical(evt.JID))
+	case *events.UserAbout:
+		go b.aboutChanged(b.canonical(evt.JID), evt.Status)
 	case *events.UndecryptableMessage:
 		b.deliver([]object{missed(evt, b)}, nil)
 	case *events.Disconnected:

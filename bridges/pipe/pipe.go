@@ -42,6 +42,8 @@ var (
 	Reads = make(chan string, 64)
 	// Requests to send part of a chat's history again. Only WhatsApp reads them.
 	Resends = make(chan string, 4)
+	// Faces are people whose picture and about line still wants. Only WhatsApp reads them.
+	Faces = make(chan string, 64)
 	// Pins is one six-digit Messenger PIN. It is not logged and not stored.
 	Pins = make(chan string, 1)
 )
@@ -142,6 +144,12 @@ func readInput(lines *bufio.Scanner) {
 		case "resend":
 			select {
 			case Resends <- rest:
+			default:
+			}
+			continue
+		case "face":
+			select {
+			case Faces <- rest:
 			default:
 			}
 			continue

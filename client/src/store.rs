@@ -9,6 +9,11 @@ use std::fs;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Whether text is a picture: 16 by 16 lowercase hex digits.
+pub fn is_face(levels: &str) -> bool {
+    levels.len() == 256 && levels.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Someone in the address book.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Person {
@@ -17,6 +22,14 @@ pub struct Person {
     pub name: String,
     /// `+` and digits, or empty when the network does not say.
     pub phone: String,
+    /// What they wrote about themselves, on one line.
+    pub about: String,
+    /// The network's id for their picture, empty when there is none.
+    pub picture: String,
+    /// Their picture as 256 hex digits of light, 16 by 16, or empty.
+    pub levels: String,
+    /// When the picture was last looked up, in seconds, or 0.
+    pub checked: i64,
 }
 
 pub struct Chat {
@@ -93,6 +106,7 @@ const BRIDGE_TABLES: &str = "CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIM
     CREATE TABLE IF NOT EXISTS receipts (room_id TEXT NOT NULL, person TEXT NOT NULL, reached INTEGER NOT NULL,
         seen INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (room_id, person)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS people (room_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, saved INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS faces (room_id TEXT PRIMARY KEY, about TEXT NOT NULL, picture TEXT NOT NULL, levels TEXT NOT NULL, checked INTEGER NOT NULL);
     INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);";
 
 /// What a person chose about one chat. Each is kept as a setting that ends with the chat's id.
@@ -312,7 +326,7 @@ impl Store {
     pub fn erase(&self, id: &str, whole: bool) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let hit = |column: &str| if whole { format!("substr({column}, 1, length(?1)) = ?1") } else { format!("{column} = ?1") };
-        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people"] {
+        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people", "faces"] {
             tx.execute(&format!("DELETE FROM {table} WHERE {}", hit("room_id")), [id])?;
         }
         for name in CHOICES {
@@ -441,6 +455,29 @@ impl Store {
                 (room_id, name, phone, person["saved"] == true),
             )?;
         }
+        // A face is an about line and a small picture. Without levels, the picture kept is still right.
+        for face in batch["faces"].as_array().into_iter().flatten() {
+            let room_id = face["id"].as_str().unwrap_or_default();
+            if !room_id.starts_with("!wa/") {
+                continue;
+            }
+            let about: String = face["about"].as_str().map(printable).unwrap_or_default().chars().take(140).collect();
+            tx.execute(
+                "INSERT INTO faces (room_id, about, picture, levels, checked) VALUES (?1, ?2, '', '', 0)
+                 ON CONFLICT(room_id) DO UPDATE SET about = excluded.about",
+                (room_id, about),
+            )?;
+            let Some(picture) = face["picture"].as_str().filter(|id| id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())) else { continue };
+            match face["levels"].as_str() {
+                // A picture id with no levels is a picture hidden from you: the pattern shows, and the id is remembered.
+                Some(levels) if levels.is_empty() || (is_face(levels) && !picture.is_empty()) => tx.execute(
+                    "UPDATE faces SET picture = ?2, levels = ?3, checked = CAST(strftime('%s', 'now') AS INTEGER) WHERE room_id = ?1",
+                    (room_id, picture, levels),
+                )?,
+                Some(_) => 0,
+                None => tx.execute("UPDATE faces SET checked = CAST(strftime('%s', 'now') AS INTEGER) WHERE room_id = ?1 AND picture = ?2", (room_id, picture))?,
+            };
+        }
         if let Some(me) = batch["me"].as_str().filter(|me| !me.is_empty()) {
             tx.execute("INSERT OR IGNORE INTO me (sender) VALUES (?1)", [me])?;
         }
@@ -458,6 +495,7 @@ impl Store {
             }
             move_choices(&tx, &format!("!{hidden}"), &format!("!{phone}"))?;
             tx.execute("UPDATE OR REPLACE people SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
+            tx.execute("UPDATE OR REPLACE faces SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
             // Or one person would count twice.
             tx.execute(
                 "UPDATE OR REPLACE receipts SET room_id = replace(room_id, ?1, ?2), person = replace(person, ?1, ?2)
@@ -633,12 +671,24 @@ impl Store {
     /// Everyone you saved in a network's contacts, and everyone you have a direct chat with.
     pub fn people(&self) -> Result<Vec<Person>> {
         let mut stmt = self.conn.prepare(
-            "SELECT room_id, name, phone FROM people WHERE saved OR room_id IN (SELECT room_id FROM rooms)
-             UNION ALL
-             SELECT room_id, name, '' FROM rooms WHERE room_id NOT IN (SELECT room_id FROM people) AND (room_id LIKE '!wa/%@s.whatsapp.net' OR room_id LIKE '!wa/%@lid')",
+            "SELECT room_id, name, phone, coalesce(about, ''), coalesce(picture, ''), coalesce(levels, ''), coalesce(checked, 0)
+             FROM (SELECT room_id, name, phone FROM people WHERE saved OR room_id IN (SELECT room_id FROM rooms)
+                   UNION ALL
+                   SELECT room_id, name, '' FROM rooms WHERE room_id NOT IN (SELECT room_id FROM people) AND (room_id LIKE '!wa/%@s.whatsapp.net' OR room_id LIKE '!wa/%@lid'))
+             LEFT JOIN faces USING (room_id)",
         )?;
         let mut people = stmt
-            .query_map([], |row| Ok(Person { room_id: row.get(0)?, name: row.get(1)?, phone: row.get(2)? }))?
+            .query_map([], |row| {
+                Ok(Person {
+                    room_id: row.get(0)?,
+                    name: row.get(1)?,
+                    phone: row.get(2)?,
+                    about: row.get(3)?,
+                    picture: row.get(4)?,
+                    levels: row.get(5)?,
+                    checked: row.get(6)?,
+                })
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         people.sort_by_cached_key(|person| (person.name.to_lowercase(), person.room_id.clone()));
         Ok(people)
