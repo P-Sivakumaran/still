@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
@@ -126,5 +127,52 @@ func TestOldPhotoKeysMoveToTheNewTable(t *testing.T) {
 		if found, err := keys.find(ctx, "$a"); err != nil || found.GetDirectPath() != "/v/x" {
 			t.Fatal(found, err)
 		}
+	}
+}
+
+func TestMediaThePhoneUploadsAgainIsKeptAtItsNewPlace(t *testing.T) {
+	ctx := context.Background()
+	db, err := pipe.OpenDB(filepath.Join(t.TempDir(), "session.db"), strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	keys, err := openKeyring(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt := message("OLD", &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+		DirectPath: proto.String("/v/old"), MediaKey: []byte("k"), FileEncSHA256: []byte("h")}})
+	if err := keys.note(ctx, evt, convert(evt, plain{})); err != nil {
+		t.Fatal(err)
+	}
+	id := "$wa/111@s.whatsapp.net/OLD"
+	msg, sender, err := keys.message(ctx, id)
+	if err != nil || sender == "" {
+		t.Fatal(err, sender)
+	}
+	setPath(msg, "/v/new")
+	if err := keys.moved(ctx, id, msg); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := keys.find(ctx, id); err != nil || found.GetDirectPath() != "/v/new" || string(found.GetMediaKey()) != "k" {
+		t.Fatal("the new place was not kept, or the key was lost", err)
+	}
+	if !gone(whatsmeow.ErrMediaDownloadFailedWith410) || gone(whatsmeow.ErrMediaDownloadFailedWith403) || gone(nil) {
+		t.Fatal("only a server that let the file go asks the phone")
+	}
+
+	b := &bridge{}
+	answer := make(chan *events.MediaRetry, 1)
+	b.retries = map[types.MessageID]chan *events.MediaRetry{"OLD": answer}
+	b.answerRetry(&events.MediaRetry{MessageID: "OTHER"})
+	b.answerRetry(&events.MediaRetry{MessageID: "OLD"})
+	b.answerRetry(&events.MediaRetry{MessageID: "OLD"})
+	if got := <-answer; got.MessageID != "OLD" || len(answer) != 0 {
+		t.Fatal("an answer went to the wrong request, or a repeat blocked")
+	}
+	b.quietUntil = time.Now().Add(time.Minute)
+	if _, err := b.uploadAgain(ctx, id, sender, []byte("k")); !errors.Is(err, errPhoneQuiet) {
+		t.Fatal("asked a phone that just failed to answer", err)
 	}
 }

@@ -615,6 +615,21 @@ impl Store {
     }
 
     /// Chats with the newest first.
+    /// The next message after `event_id` in its chat: the chat, its id, its time, and whether you sent it.
+    /// The phone sends history up to a message it is told about, so this is how to ask for one again.
+    pub fn after(&self, event_id: &str) -> Result<Option<(String, String, i64, bool)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT n.room_id, n.event_id, n.position, json_extract(n.raw, '$.sender') IN (SELECT sender FROM me)
+                 FROM events e JOIN events n ON n.room_id = e.room_id AND n.position > e.position
+                 WHERE e.event_id = ?1 ORDER BY n.position LIMIT 1",
+                [event_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?)
+    }
+
     /// Everyone you saved in a network's contacts, and everyone you have a direct chat with.
     pub fn people(&self) -> Result<Vec<Person>> {
         let mut stmt = self.conn.prepare(
