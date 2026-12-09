@@ -30,8 +30,17 @@ apply() {
   ditto "$root/client/target/release/Still.app" "$dest.new" || return 1
   codesign --verify --strict --deep "$dest.new" || return 1
   # The new copy is complete. Quit the one that is open, then put it in place.
-  echo "open copies: $(pgrep -x still | tr '\n' ' ')(parent $PPID)"
-  if pgrep -x still >/dev/null 2>&1; then
+  # The app says which copy it is. From inside the app, pgrep finds no still at all.
+  if [ -n "$app" ]; then
+    echo "quitting the copy that asked: $app"
+    kill "$app" 2>/dev/null || true
+    i=0
+    while kill -0 "$app" 2>/dev/null && [ "$i" -lt 40 ]; do
+      i=$((i + 1))
+      sleep 0.25
+    done
+    kill -9 "$app" 2>/dev/null || true
+  elif pgrep -x still >/dev/null 2>&1; then
     killall still || true
     i=0
     while pgrep -x still >/dev/null 2>&1 && [ "$i" -lt 40 ]; do
@@ -40,12 +49,20 @@ apply() {
     done
     killall -9 still 2>/dev/null || true
   fi
-  echo "left open: $(pgrep -x still | tr '\n' ' ')"
   rm -rf "$dest" || return 1
   mv "$dest.new" "$dest" || return 1
   open "$dest" || return 1
   echo "opened $dest"
 }
+
+# --apply may name the process id of the app that asked.
+app=""
+if [ "${1:-}" = "--apply" ] && [ -n "${2:-}" ]; then
+  case "$2" in
+    *[!0-9]*) echo "not a process id: $2" >&2; exit 1 ;;
+  esac
+  app="$2"
+fi
 
 if [ "${1:-}" = "--apply" ]; then
   if apply >>"$log" 2>&1; then

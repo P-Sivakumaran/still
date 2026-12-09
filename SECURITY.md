@@ -12,7 +12,7 @@ Use [private vulnerability reporting](https://github.com/P-Sivakumaran/still/sec
 
 - **Messages, when you press Enter.** Reactions go when you choose one. Unsending asks first. A failed message is never retried by itself, because it may have arrived.
 - **Delivery receipts.** WhatsApp tells people when a message reaches you (two grey ticks), but only after still has saved it.
-- **Media requests.** Photos, GIFs, and stickers under 8 MB load when they're on screen, so the network can see when you view them. Videos, voice notes, and files load when you open them. In settings, "media in chats" can make everything wait for a click, or let videos on screen load too, up to 32 MB each.
+- **Media requests.** Photos, GIFs, and stickers under 8 MB, and videos up to 32 MB, load when they're on screen, so the network can see when you view them. Videos play silently until you click. Voice notes and files load when you open them. In settings, "media in chats" can hold videos back until you click, or make everything wait for a click.
 - **Links, only when you click one.** still opens web links in your browser and nothing else, so a message can't start a program. It doesn't fetch a link to show a preview.
 - **Maps, only when you open one.** The small map in a chat came with the message. Opening it, moving it, or zooming asks Apple for that area, so Apple can see which place you looked at. `o` hands the place to the Maps app.
 - **WhatsApp read receipts, only if you turn them on.** "Tell WhatsApp I read" in settings is off at first. With it on, opening a WhatsApp chat tells WhatsApp you read it, which clears it on your phone. People see blue ticks unless read receipts are off in WhatsApp's privacy settings. If still can't learn that setting, it sends nothing.

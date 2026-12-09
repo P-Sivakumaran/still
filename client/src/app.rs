@@ -571,7 +571,7 @@ impl App {
             checked: Instant::now(),
             pictures: HashMap::new(),
             media: HashMap::new(),
-            loads: Loads::Pictures,
+            loads: Loads::Videos,
             wanted: HashSet::new(),
             fetching: HashSet::new(),
             outdated: HashSet::new(),
@@ -600,7 +600,7 @@ impl App {
                 "theme" => drop(app.wear(&value)),
                 "compact" => app.tall = if value == "yes" { 2 } else { 3 },
                 "retro" => app.retro = value == "yes",
-                "media" => app.loads = Loads::ALL.iter().find(|(_, name, _)| *name == value).map_or(Loads::Pictures, |(loads, ..)| *loads),
+                "media" => app.loads = Loads::ALL.iter().find(|(_, name, _)| *name == value).map_or(Loads::Videos, |(loads, ..)| *loads),
                 "hide-window" => app.hides[0] = value == "yes",
                 "hide-panel" => app.hides[1] = value == "yes",
                 "folded" => app.folded = value == "yes",
@@ -5456,6 +5456,7 @@ mod tests {
     #[test]
     fn a_chat_loads_the_media_on_screen_by_itself() {
         let (mut app, asks, note) = linked();
+        app.loads = Loads::Pictures;
         media(&mut app, "$wa/1/G", json!({"msgtype": "m.video", "body": "gif", "filename": "gif", "fi.mau.gif": true}));
         media(&mut app, "$wa/1/F", json!({"msgtype": "m.video", "body": "video", "filename": "video", "info": {"duration": 65000}}));
         media(&mut app, "$wa/1/O", json!({"msgtype": "m.image", "body": "once", "filename": "photo", "com.beeper.view_limited": {"type": "once"}}));
@@ -5520,7 +5521,9 @@ mod tests {
             ids.sort();
             ids
         };
-        assert_eq!(asked(&mut app), ["$wa/1/G", "$wa/1/P"], "as it was before there was a choice");
+        assert_eq!(asked(&mut app), ["$wa/1/F", "$wa/1/G", "$wa/1/P"], "photos and videos load at first");
+        app.loads = Loads::Pictures;
+        assert_eq!(asked(&mut app), ["$wa/1/G", "$wa/1/P"], "photos only, when chosen");
         app.change(Setting::Media, 1).unwrap();
         assert!(screen(&mut app, 100, 120).contains("video 1:05, click for sound"));
         assert_eq!(asked(&mut app), ["$wa/1/F", "$wa/1/G", "$wa/1/P"], "not view-once, and not a huge one");
