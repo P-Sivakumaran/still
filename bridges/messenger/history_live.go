@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"time"
+	"unsafe"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/whatsmeow"
@@ -31,7 +32,12 @@ func (l liveBackup) enroll(ctx context.Context, pin []byte) (*int, error) {
 	if err != nil {
 		return nil, err
 	}
-	recovery, err := history.RecoverPIN(ctx, backup, pin)
+	if len(pin) == 0 {
+		return nil, errors.New("empty recovery PIN")
+	}
+	// The library takes a string. This one shares the PIN's bytes instead of copying them, so
+	// wiping the bytes wipes it too. The library does not keep the string past this call.
+	recovery, err := history.RecoverPIN(ctx, backup, unsafe.String(&pin[0], len(pin)))
 	if err != nil {
 		var denied *securehistory.RecoveryError
 		if errors.As(err, &denied) {
