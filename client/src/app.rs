@@ -90,6 +90,8 @@ struct People {
     list: Vec<Person>,
     filter: String,
     typing: bool,
+    /// The note being written about the chosen person, until it is saved.
+    note: Option<String>,
     /// What the chosen person shares with you, worked out once per person.
     shared: Option<(String, Shared)>,
     /// Set when drawn: the groups and links on the card, and where a click lands.
@@ -126,6 +128,7 @@ impl People {
                 words.is_empty()
                     || person.name.to_lowercase().contains(&words)
                     || person.about.to_lowercase().contains(&words)
+                    || person.note.to_lowercase().contains(&words)
                     || (number && !digits.is_empty() && person.phone.contains(digits.strip_prefix('0').unwrap_or(&digits)))
             })
             .cloned()
@@ -2322,6 +2325,7 @@ impl App {
             list,
             filter: String::new(),
             typing: false,
+            note: None,
             shared: None,
             spots: Vec::new(),
             at,
@@ -2355,6 +2359,13 @@ impl App {
                 people.typing = true;
                 people.card = false;
             }
+            Key::Char('n') => {
+                let Some(person) = people.list.get(people.at) else { return Ok(()) };
+                people.note = Some(person.note.clone());
+                if !people.wide {
+                    people.card = true;
+                }
+            }
             Key::Esc if !people.filter.is_empty() && !people.card => {
                 people.filter.clear();
                 people.refilter();
@@ -2377,6 +2388,35 @@ impl App {
                 self.people = None;
                 self.rest();
             }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Keys while a note is being written. Enter keeps it, alt enter starts a new line, esc drops the change.
+    fn note_key(&mut self, key: Key, mods: Mods) -> Result<()> {
+        let Some(people) = self.people.as_mut() else { return Ok(()) };
+        let Some(text) = people.note.as_mut() else { return Ok(()) };
+        let mut add = |more: &str| {
+            let room = crate::store::MOST_NOTE.saturating_sub(text.chars().count());
+            text.extend(more.chars().filter(|c| *c == '\n' || !c.is_control()).take(room));
+        };
+        match key {
+            Key::Char('v') if mods.logo => add(&files::pasted()?.replace("\r\n", "\n")),
+            _ if mods.ctrl || mods.logo => {}
+            Key::Enter if mods.alt => add("\n"),
+            Key::Enter => {
+                let text = people.note.take().unwrap_or_default();
+                let Some(room) = people.list.get(people.at).map(|person| person.room_id.clone()) else { return Ok(()) };
+                self.store.set_note(&room, &text)?;
+                people.all = self.store.people()?;
+                people.refilter();
+                self.status = if text.trim().is_empty() { "note removed" } else { "note saved, only on this Mac" }.to_string();
+            }
+            Key::Esc => people.note = None,
+            Key::Backspace => drop(text.pop()),
+            Key::Space => add(" "),
+            Key::Char(c) => add(&c.to_string()),
             _ => {}
         }
         Ok(())
@@ -2525,6 +2565,7 @@ impl App {
                 people.shared = Some((person.room_id.clone(), shared));
             }
             let below = self.draw_card(buf, card, person, people.wide);
+            let below = self.draw_note(buf, card, below, person, people.note.as_deref());
             if let Some((_, shared)) = &people.shared {
                 people.spots = self.draw_shared(buf, card, below, shared);
             }
@@ -2545,6 +2586,45 @@ impl App {
             self.face_images.insert(id.clone(), (stamp, image));
         }
         self.placed.push(Placed { event_id: id, x, top: i32::from(y), cols, rows, clip, play: false });
+    }
+
+    /// Your note about the person on the card, or the place to start one. Returns the first free row below.
+    fn draw_note(&mut self, buf: &mut Buffer, area: Rect, y: u16, person: &Person, writing: Option<&str>) -> u16 {
+        let look = self.theme();
+        let (x, room) = (area.x + 2, usize::from(area.width.saturating_sub(4)));
+        if y >= area.bottom() || room < 8 {
+            return y;
+        }
+        let mut at = y;
+        let text = match writing {
+            Some(text) => {
+                put(buf, x, at, "note   enter save   esc cancel", room, Style::new().fg(look.accent));
+                format!("{text}_")
+            }
+            None if person.note.is_empty() => {
+                let add = "n add a note";
+                put(buf, x, at, add, room, Style::new().fg(look.dim));
+                self.buttons.push((Choice { x, y: at, w: add.len() as u16, key: Key::Char('n') }, None));
+                return at + 2;
+            }
+            None => {
+                put(buf, x, at, "note", room, Style::new().fg(look.dim));
+                let edit = "n edit";
+                put(buf, x + 6, at, edit, room.saturating_sub(6), Style::new().fg(look.dim));
+                self.buttons.push((Choice { x: x + 6, y: at, w: edit.len() as u16, key: Key::Char('n') }, None));
+                if self.covered() { hidden(person.note.width()) } else { person.note.clone() }
+            }
+        };
+        at += 1;
+        // A long note shows its end while it is written, and its start once it is kept.
+        let lines: Vec<String> = text.split('\n').flat_map(|line| if line.is_empty() { vec![String::new()] } else { wrap(line, room) }).collect();
+        let fits = usize::from(area.bottom().saturating_sub(at)).min(8);
+        let skip = if writing.is_some() { lines.len().saturating_sub(fits) } else { 0 };
+        for line in lines.iter().skip(skip).take(fits) {
+            put(buf, x, at, line, room, Style::new().fg(look.text));
+            at += 1;
+        }
+        at + 1
     }
 
     /// What you share with the person on the card: groups, media, and links, from row `y` down.
@@ -2900,6 +2980,7 @@ impl App {
             _ if self.beginning.is_some() => self.begin_key(key)?,
             _ if self.settings.is_some() && (mods.ctrl || mods.logo || mods.alt) => {}
             _ if self.settings.is_some() => self.settings_key(key)?,
+            _ if self.people.as_ref().is_some_and(|people| people.note.is_some()) => self.note_key(key, mods)?,
             _ if self.people.is_some() && (mods.ctrl || mods.logo || mods.alt) => {}
             _ if self.people.is_some() => self.people_key(key)?,
             _ if self.recording.is_some() => self.record_key(key)?,
@@ -4175,8 +4256,9 @@ impl App {
             (true, _, _, _, _, _, false) => "left/right more   s save   esc close ",
             (_, true, _, _, _, _, _) => "esc cancel ",
             _ if self.settings.is_some() => if short { "enter  esc " } else { "arrows move   enter change   esc done " },
+            _ if self.people.as_ref().is_some_and(|people| people.note.is_some()) => if short { "enter  esc " } else { "enter save   alt enter new line   esc cancel " },
             _ if self.people.as_ref().is_some_and(|people| people.typing) => if short { "enter  esc " } else { "type a name or number   enter done   esc clear " },
-            _ if self.people.is_some() => if short { "enter  /  c  esc " } else { "enter open chat   / find   c copy number   esc chats " },
+            _ if self.people.is_some() => if short { "enter  /  n  c  esc " } else { "enter open chat   / find   n note   c copy number   esc chats " },
             (_, _, true, _, _, _, true) => "enter  esc ",
             (_, _, true, _, _, _, false) => "enter send   esc stop ",
             (_, _, _, true, _, _, true) => "enter  esc ",
@@ -5267,6 +5349,46 @@ mod tests {
         app.click(group.0, group.1).unwrap();
         assert_eq!(app.open.as_deref(), Some("!wa/77@g.us"));
         assert!(app.people.is_none());
+    }
+
+    #[test]
+    fn a_note_is_written_kept_found_and_removed() {
+        let (mut app, _asks, _notes) = linked();
+        app.key(Key::Esc, Mods::default()).unwrap();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        assert!(screen(&mut app, 100, 40).contains("n add a note"));
+        app.key(Key::Char('n'), Mods::default()).unwrap();
+        for c in "met at".chars() {
+            app.key(if c == ' ' { Key::Space } else { Key::Char(c) }, Mods::default()).unwrap();
+        }
+        app.key(Key::Enter, Mods { alt: true, ..Mods::default() }).unwrap();
+        files::copy("the climbing gym").unwrap();
+        app.key(Key::Char('v'), Mods { logo: true, ..Mods::default() }).unwrap();
+        let shown = screen(&mut app, 100, 40);
+        assert!(shown.contains("enter save") && shown.contains("the climbing gym_"), "{shown}");
+        // Esc while writing drops the change, and the panel stays open.
+        assert!(!app.menu_esc().unwrap());
+        assert!(app.people.is_some() && app.store.people().unwrap()[0].note.is_empty());
+        press(&mut app, &[Key::Char('n'), Key::Char('h'), Key::Char('i'), Key::Enter]);
+        assert_eq!(app.store.people().unwrap()[0].note, "hi");
+        assert!(app.status.contains("only on this Mac"), "{}", app.status);
+        let shown = screen(&mut app, 100, 40);
+        assert!(shown.contains("n edit") && shown.contains("hi"), "{shown}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 100, 40).unwrap().save(format!("{path}/person-note.png")).unwrap();
+        }
+        // The note is found by search.
+        press(&mut app, &[Key::Char('/'), Key::Char('h'), Key::Char('i'), Key::Enter]);
+        assert_eq!(app.people.as_ref().unwrap().list.len(), 1);
+        // An emptied note is removed.
+        press(&mut app, &[Key::Char('n'), Key::Backspace, Key::Backspace, Key::Enter]);
+        assert!(app.store.people().unwrap()[0].note.is_empty());
+        assert_eq!(app.status, "note removed");
+        // Deleting the chat deletes the note.
+        app.store.set_note("!wa/1@s.whatsapp.net", "x").unwrap();
+        app.store.erase("!wa/1@s.whatsapp.net", false).unwrap();
+        app.store.import_bridge(&json!({"events": [], "rooms": {"!wa/1@s.whatsapp.net": "Ann"}})).unwrap();
+        assert!(app.store.people().unwrap()[0].note.is_empty());
     }
 
     #[test]

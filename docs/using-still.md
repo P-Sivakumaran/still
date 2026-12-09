@@ -63,6 +63,7 @@ Click **people** at the top of the chat list, or press `P`. It lists your WhatsA
 |---|---|
 | `/` | find someone by name, about line, or number. A local number like `0400 000 003` works too |
 | `enter` | open their chat, or start one |
+| `n` | write a note about them. `enter` keeps it, `alt enter` starts a new line, `esc` drops the change. Notes stay on this Mac and are found by `/` |
 | `c` | copy their number |
 | `esc` | clear what you typed, then go back to the chats |
 

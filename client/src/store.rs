@@ -9,6 +9,9 @@ use std::fs;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// The longest note kept about someone, in characters.
+pub const MOST_NOTE: usize = 2000;
+
 /// What you have in common with someone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
@@ -52,6 +55,8 @@ pub struct Person {
     pub levels: String,
     /// When the picture was last looked up, in seconds, or 0.
     pub checked: i64,
+    /// What you wrote about them. It never leaves this Mac.
+    pub note: String,
 }
 
 pub struct Chat {
@@ -128,6 +133,7 @@ const BRIDGE_TABLES: &str = "CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIM
     CREATE TABLE IF NOT EXISTS receipts (room_id TEXT NOT NULL, person TEXT NOT NULL, reached INTEGER NOT NULL,
         seen INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (room_id, person)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS people (room_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, saved INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS notes (room_id TEXT PRIMARY KEY, text TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS faces (room_id TEXT PRIMARY KEY, about TEXT NOT NULL, picture TEXT NOT NULL, levels TEXT NOT NULL, checked INTEGER NOT NULL);
     INSERT OR IGNORE INTO settings VALUES ('receipts-since', CAST(strftime('%s', 'now') AS INTEGER) * 1000);
     DELETE FROM faces WHERE levels = '' AND NOT EXISTS (SELECT 1 FROM settings WHERE name = 'faces-asked-directly');
@@ -350,7 +356,7 @@ impl Store {
     pub fn erase(&self, id: &str, whole: bool) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let hit = |column: &str| if whole { format!("substr({column}, 1, length(?1)) = ?1") } else { format!("{column} = ?1") };
-        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people", "faces"] {
+        for table in ["events", "rooms", "seen", "others", "receipts", "room_features", "people", "faces", "notes"] {
             tx.execute(&format!("DELETE FROM {table} WHERE {}", hit("room_id")), [id])?;
         }
         for name in CHOICES {
@@ -414,6 +420,17 @@ impl Store {
             }
         }
         Ok(hits)
+    }
+
+    /// Keeps what you wrote about someone, or forgets it when it is empty.
+    pub fn set_note(&self, room_id: &str, text: &str) -> Result<()> {
+        let text: String = text.trim().chars().take(MOST_NOTE).collect();
+        if text.is_empty() {
+            self.conn.execute("DELETE FROM notes WHERE room_id = ?1", [room_id])?;
+        } else {
+            self.conn.execute("INSERT INTO notes (room_id, text) VALUES (?1, ?2) ON CONFLICT(room_id) DO UPDATE SET text = excluded.text", (room_id, text))?;
+        }
+        Ok(())
     }
 
     /// The groups someone writes in, and the media and links in your chat with them.
@@ -554,6 +571,7 @@ impl Store {
             move_choices(&tx, &format!("!{hidden}"), &format!("!{phone}"))?;
             tx.execute("UPDATE OR REPLACE people SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
             tx.execute("UPDATE OR REPLACE faces SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
+            tx.execute("UPDATE OR REPLACE notes SET room_id = '!' || ?2 WHERE room_id = '!' || ?1", (hidden, phone))?;
             // Or one person would count twice.
             tx.execute(
                 "UPDATE OR REPLACE receipts SET room_id = replace(room_id, ?1, ?2), person = replace(person, ?1, ?2)
@@ -729,11 +747,11 @@ impl Store {
     /// Everyone you saved in a network's contacts, and everyone you have a direct chat with.
     pub fn people(&self) -> Result<Vec<Person>> {
         let mut stmt = self.conn.prepare(
-            "SELECT room_id, name, phone, coalesce(about, ''), coalesce(picture, ''), coalesce(levels, ''), coalesce(checked, 0)
+            "SELECT room_id, name, phone, coalesce(about, ''), coalesce(picture, ''), coalesce(levels, ''), coalesce(checked, 0), coalesce(notes.text, '')
              FROM (SELECT room_id, name, phone FROM people WHERE saved OR room_id IN (SELECT room_id FROM rooms)
                    UNION ALL
                    SELECT room_id, name, '' FROM rooms WHERE room_id NOT IN (SELECT room_id FROM people) AND (room_id LIKE '!wa/%@s.whatsapp.net' OR room_id LIKE '!wa/%@lid'))
-             LEFT JOIN faces USING (room_id)",
+             LEFT JOIN faces USING (room_id) LEFT JOIN notes USING (room_id)",
         )?;
         let mut people = stmt
             .query_map([], |row| {
@@ -745,6 +763,7 @@ impl Store {
                     picture: row.get(4)?,
                     levels: row.get(5)?,
                     checked: row.get(6)?,
+                    note: row.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
