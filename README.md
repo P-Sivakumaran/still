@@ -32,7 +32,7 @@ WhatsApp, Instagram, and Messenger, drawn in pixels. It runs in the Mac menu bar
 - Posts and reels people share, with their picture. Instagram reels play when you click them.
 - Polls, events, contacts, and invites as text. You answer those on your phone.
 - Links you can click to open in your browser, or copy on their own.
-- An address book of your WhatsApp contacts. Each has their profile photo as a small pixel picture in your look's colors, their about line, a number you can copy, and their chat one key away.
+- An address book of everyone you talk to on WhatsApp, Instagram, and Messenger. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
 - Pin, mute, archive, and drafts, which stay on your Mac.

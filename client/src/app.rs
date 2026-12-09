@@ -92,6 +92,8 @@ struct People {
     typing: bool,
     /// The note being written about the chosen person, until it is saved.
     note: Option<String>,
+    /// While you pick someone to join to a card, that card's chat.
+    joining: Option<String>,
     /// What the chosen person shares with you, worked out once per person.
     shared: Option<(String, Shared)>,
     /// Set when drawn: the groups and links on the card, and where a click lands.
@@ -111,6 +113,10 @@ struct People {
 enum Target {
     Chat(String),
     Link(String),
+    /// Put this person on the chosen person's card.
+    Join(String),
+    /// Take this person off the card they were joined to.
+    Separate(String),
 }
 
 impl People {
@@ -126,10 +132,13 @@ impl People {
             .iter()
             .filter(|person| {
                 words.is_empty()
-                    || person.name.to_lowercase().contains(&words)
-                    || person.about.to_lowercase().contains(&words)
                     || person.note.to_lowercase().contains(&words)
-                    || (number && !digits.is_empty() && person.phone.contains(digits.strip_prefix('0').unwrap_or(&digits)))
+                    || person.everyone().any(|one| {
+                        one.name.to_lowercase().contains(&words)
+                            || one.about.to_lowercase().contains(&words)
+                            || one.handle.to_lowercase().contains(&words)
+                            || (number && !digits.is_empty() && one.phone.contains(digits.strip_prefix('0').unwrap_or(&digits)))
+                    })
             })
             .cloned()
             .collect();
@@ -2326,6 +2335,7 @@ impl App {
             filter: String::new(),
             typing: false,
             note: None,
+            joining: None,
             shared: None,
             spots: Vec::new(),
             at,
@@ -2354,10 +2364,36 @@ impl App {
             people.refilter();
             return Ok(());
         }
+        if let Some(main) = people.joining.clone() {
+            match key {
+                Key::Enter => {
+                    people.joining = None;
+                    let Some(chosen) = people.list.get(people.at).map(|person| person.room_id.clone()) else { return Ok(()) };
+                    if chosen == main {
+                        self.status = "pick someone else to join".to_string();
+                        people.joining = Some(main);
+                        return Ok(());
+                    }
+                    return self.join_people(&chosen, &main);
+                }
+                Key::Esc => {
+                    people.joining = None;
+                    self.status = String::new();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         match key {
             Key::Char('/') => {
                 people.typing = true;
                 people.card = false;
+            }
+            Key::Char('m') => {
+                let Some(person) = people.list.get(people.at) else { return Ok(()) };
+                people.joining = Some(person.room_id.clone());
+                people.card = false;
+                self.status = format!("who else is {}? pick them and press enter", one_line(&person.name));
             }
             Key::Char('n') => {
                 let Some(person) = people.list.get(people.at) else { return Ok(()) };
@@ -2376,11 +2412,12 @@ impl App {
             Key::Enter | Key::Char('o') => return self.open_person(),
             Key::Char('c') => {
                 let Some(person) = people.list.get(people.at) else { return Ok(()) };
-                if person.phone.is_empty() {
-                    self.status = "WhatsApp did not give a number for this person".to_string();
-                } else {
-                    files::copy(&person.phone)?;
+                let phone = person.everyone().map(|one| one.phone.as_str()).find(|phone| !phone.is_empty());
+                if let Some(phone) = phone {
+                    files::copy(phone)?;
                     self.status = "copied the number".to_string();
+                } else {
+                    self.status = "WhatsApp did not give a number for this person".to_string();
                 }
             }
             Key::Esc if people.card && !people.wide => people.card = false,
@@ -2390,6 +2427,19 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Puts `room` on `main`'s card and keeps that card chosen.
+    fn join_people(&mut self, room: &str, main: &str) -> Result<()> {
+        self.store.join(room, main)?;
+        let Some(people) = self.people.as_mut() else { return Ok(()) };
+        people.all = self.store.people()?;
+        people.refilter();
+        let card = people.list.iter().position(|person| person.everyone().any(|one| one.room_id == main));
+        people.at = card.unwrap_or(people.at);
+        people.shared = None;
+        self.status = "joined. one card now".to_string();
         Ok(())
     }
 
@@ -2438,6 +2488,16 @@ impl App {
                     links::open(&link)?;
                     self.status = "opened in your browser".to_string();
                 }
+                Target::Join(room) => {
+                    let Some(main) = people.list.get(people.at).map(|person| person.room_id.clone()) else { return Ok(()) };
+                    return self.join_people(&room, &main);
+                }
+                Target::Separate(room) => {
+                    self.store.separate(&room)?;
+                    people.all = self.store.people()?;
+                    people.refilter();
+                    self.status = "separated. they have their own card again".to_string();
+                }
             }
             return Ok(());
         }
@@ -2471,6 +2531,7 @@ impl App {
         let shown = people.rows.iter().map(|&(_, index)| index).chain(Some(people.at));
         let mut wanted: Vec<(String, String)> = shown
             .filter_map(|index| people.list.get(index))
+            .flat_map(Person::everyone)
             .filter(|person| Net::WhatsApp.owns(&person.room_id) && (person.checked < week_ago || person.levels.len() == 256))
             .filter(|person| self.faced.get(&person.room_id).is_none_or(|asked| asked.elapsed() >= FACE_AGAIN))
             // A face kept at 16 by 16 is fetched again at the size kept now.
@@ -2542,18 +2603,15 @@ impl App {
                         put(buf, rows.x, y, "▌", 1, Style::new().fg(look.accent));
                     }
                 }
-                let face = if self.covered() { "" } else { person.levels.as_str() };
+                let face = if self.covered() { "" } else { person.face() };
                 people::draw(buf, (rows.x + 2, y), (4, 2.min(rows.bottom() - y)), look, &person.room_id, face);
                 self.place_face(&person.room_id, face, (rows.x + 2, y), (4, 2), rows);
                 let room = usize::from(rows.width.saturating_sub(8));
                 let style = if chosen { Style::new().fg(look.text).add_modifier(Modifier::BOLD) } else { Style::new().fg(look.text) };
                 put(buf, rows.x + 7, y, &cut(&one_line(&person.name), room), room, style);
                 if y + 1 < rows.bottom() {
-                    let under = if self.covered() {
-                        hidden(person.phone.width())
-                    } else {
-                        person.phone.clone()
-                    };
+                    let detail = person.everyone().map(|one| if one.phone.is_empty() { one.handle.as_str() } else { one.phone.as_str() }).find(|detail| !detail.is_empty()).unwrap_or("");
+                    let under = if self.covered() { hidden(detail.width()) } else { detail.to_string() };
                     put(buf, rows.x + 7, y + 1, &under, room, Style::new().fg(look.dim));
                 }
                 people.rows.push((y, index));
@@ -2566,9 +2624,19 @@ impl App {
             }
             let below = self.draw_card(buf, card, person, people.wide);
             let below = self.draw_note(buf, card, below, person, people.note.as_deref());
+            // Someone with the same name on another network may be the same person.
+            let name = person.name.to_lowercase();
+            let maybe: Vec<&Person> = people
+                .all
+                .iter()
+                .filter(|other| other.name.to_lowercase() == name && !person.everyone().any(|one| one.room_id == other.room_id))
+                .filter(|other| other.everyone().all(|one| !person.everyone().any(|mine| Net::ALL.into_iter().any(|net| net.owns(&one.room_id) && net.owns(&mine.room_id)))))
+                .collect();
+            let (below, mut spots) = self.draw_also(buf, card, below, person, &maybe);
             if let Some((_, shared)) = &people.shared {
-                people.spots = self.draw_shared(buf, card, below, shared);
+                spots.extend(self.draw_shared(buf, card, below, shared));
             }
+            people.spots = spots;
         }
         self.people = Some(people);
     }
@@ -2586,6 +2654,47 @@ impl App {
             self.face_images.insert(id.clone(), (stamp, image));
         }
         self.placed.push(Placed { event_id: id, x, top: i32::from(y), cols, rows, clip, play: false });
+    }
+
+    /// The person's other networks, each with a way to separate them, and people who may be them.
+    fn draw_also(&mut self, buf: &mut Buffer, area: Rect, y: u16, person: &Person, maybe: &[&Person]) -> (u16, Vec<(Choice, Target)>) {
+        let look = self.theme();
+        let (x, room) = (area.x + 2, usize::from(area.width.saturating_sub(4)));
+        let mut spots = Vec::new();
+        let mut at = y;
+        let net_of = |id: &str| Net::ALL.into_iter().find(|net| net.owns(id)).map_or("", Net::name);
+        let mut row = |buf: &mut Buffer, one: &Person, action: &str, target: Target, at: &mut u16| {
+            if *at >= area.bottom() {
+                return;
+            }
+            let detail = if one.handle.is_empty() { one.name.clone() } else { format!("{}  {}", one.name, one.handle) };
+            let text = format!("{:<11}{}", net_of(&one.room_id), one_line(&detail));
+            let width = room.saturating_sub(action.len() + 2);
+            let shown = cut(&text, width);
+            put(buf, x, *at, &shown, width, Style::new().fg(look.text));
+            spots.push((Choice { x, y: *at, w: shown.width() as u16, key: Key::Enter }, Target::Chat(one.room_id.clone())));
+            let action_x = x + width as u16 + 2;
+            put(buf, action_x, *at, action, action.len(), Style::new().fg(look.dim));
+            spots.push((Choice { x: action_x, y: *at, w: action.len() as u16, key: Key::Enter }, target));
+            *at += 1;
+        };
+        if !person.also.is_empty() && at < area.bottom() {
+            put(buf, x, at, "also", room, Style::new().fg(look.dim));
+            at += 1;
+            for one in &person.also {
+                row(buf, one, "separate", Target::Separate(one.room_id.clone()), &mut at);
+            }
+            at += 1;
+        }
+        if !maybe.is_empty() && at < area.bottom() {
+            put(buf, x, at, "maybe also them", room, Style::new().fg(look.dim));
+            at += 1;
+            for one in maybe.iter().take(3) {
+                row(buf, one, "join", Target::Join(one.room_id.clone()), &mut at);
+            }
+            at += 1;
+        }
+        (at, spots)
     }
 
     /// Your note about the person on the card, or the place to start one. Returns the first free row below.
@@ -2678,27 +2787,28 @@ impl App {
         let (x, y) = (area.x + 2, area.y + 2);
         let beside = area.width >= 40;
         let side = if area.width >= 60 { 24 } else if beside { 16 } else { 8 };
-        let face = if self.covered() { "" } else { person.levels.as_str() };
+        let face = if self.covered() { "" } else { person.face() };
         people::draw(buf, (x, y), (side, side / 2), look, &person.room_id, face);
         self.place_face(&person.room_id, face, (x, y), (side, side / 2), area);
         let (left, room) = if beside { (x + side + 3, usize::from(area.right().saturating_sub(x + side + 4))) } else { (x, usize::from(area.width - 4)) };
         let top = if beside { y } else { y + side / 2 + 1 };
         put(buf, left, top, &cut(&one_line(&person.name), room), room, Style::new().fg(people::color(look, &person.room_id)).add_modifier(Modifier::BOLD));
-        let label = match Net::ALL.into_iter().find(|net| net.owns(&person.room_id)) {
-            Some(Net::WhatsApp) => "on WhatsApp",
-            Some(Net::Instagram) => "on Instagram",
-            Some(Net::Messenger) => "on Messenger",
-            None => "",
+        let nets: Vec<&str> = Net::ALL.into_iter().filter(|net| person.everyone().any(|one| net.owns(&one.room_id))).map(Net::name).collect();
+        let label = match nets.as_slice() {
+            [] => String::new(),
+            [one] => format!("on {one}"),
+            [rest @ .., last] => format!("on {} and {last}", rest.join(", ")),
         };
-        put(buf, left, top + 1, label, room, Style::new().fg(look.dim));
+        put(buf, left, top + 1, &label, room, Style::new().fg(look.dim));
         let mut at = top + 3;
         if !person.about.is_empty() {
             let about = if self.covered() { hidden(person.about.width()) } else { person.about.clone() };
             put(buf, left, at, &cut(&about, room), room, Style::new().fg(look.text).add_modifier(Modifier::ITALIC));
             at += 2;
         }
-        if !person.phone.is_empty() {
-            let phone = if self.covered() { hidden(person.phone.width()) } else { person.phone.clone() };
+        let phone = person.everyone().map(|one| one.phone.as_str()).find(|phone| !phone.is_empty()).unwrap_or("");
+        if !phone.is_empty() {
+            let phone = if self.covered() { hidden(phone.width()) } else { phone.to_string() };
             put(buf, left, at, &phone, room, Style::new().fg(look.text));
             let copy_x = left + phone.width() as u16 + 2;
             if usize::from(copy_x - left) + 6 <= room {
@@ -4257,8 +4367,9 @@ impl App {
             (_, true, _, _, _, _, _) => "esc cancel ",
             _ if self.settings.is_some() => if short { "enter  esc " } else { "arrows move   enter change   esc done " },
             _ if self.people.as_ref().is_some_and(|people| people.note.is_some()) => if short { "enter  esc " } else { "enter save   alt enter new line   esc cancel " },
+            _ if self.people.as_ref().is_some_and(|people| people.joining.is_some()) => if short { "enter  esc " } else { "enter join   esc cancel " },
             _ if self.people.as_ref().is_some_and(|people| people.typing) => if short { "enter  esc " } else { "type a name or number   enter done   esc clear " },
-            _ if self.people.is_some() => if short { "enter  /  n  c  esc " } else { "enter open chat   / find   n note   c copy number   esc chats " },
+            _ if self.people.is_some() => if short { "enter  /  n  m  c  esc " } else { "enter open chat   / find   n note   m join   c copy   esc chats " },
             (_, _, true, _, _, _, true) => "enter  esc ",
             (_, _, true, _, _, _, false) => "enter send   esc stop ",
             (_, _, _, true, _, _, true) => "enter  esc ",
@@ -5389,6 +5500,52 @@ mod tests {
         app.store.erase("!wa/1@s.whatsapp.net", false).unwrap();
         app.store.import_bridge(&json!({"events": [], "rooms": {"!wa/1@s.whatsapp.net": "Ann"}})).unwrap();
         assert!(app.store.people().unwrap()[0].note.is_empty());
+    }
+
+    #[test]
+    fn one_person_on_several_networks_shares_one_card() {
+        let (mut app, _asks, _notes) = linked();
+        let people = json!([
+            {"id": "!ig/5", "name": "Ann", "handle": "@ann.lee", "saved": false},
+            {"id": "!fb/7", "name": "Annie", "saved": false},
+        ]);
+        app.store.import_bridge(&json!({"events": [], "rooms": {"!ig/5": "Ann", "!fb/7": "Annie"}, "people": people})).unwrap();
+        app.reload().unwrap();
+        app.key(Key::Esc, Mods::default()).unwrap();
+        app.key(Key::Char('P'), Mods::default()).unwrap();
+        let shown = screen(&mut app, 100, 40);
+        assert!(shown.contains("people  3") && shown.contains("@ann.lee"), "{shown}");
+        // WhatsApp's Ann and Instagram's Ann have the same name, so the card asks.
+        assert!(shown.contains("maybe also them") && shown.contains("Instagram"), "{shown}");
+        let join = app.people.as_ref().unwrap().spots.iter().find(|(_, target)| *target == Target::Join("!ig/5".to_string())).map(|(spot, _)| (spot.x, spot.y)).unwrap();
+        app.click(join.0, join.1).unwrap();
+        let shown = screen(&mut app, 100, 40);
+        assert!(shown.contains("people  2") && shown.contains("on WhatsApp and Instagram") && shown.contains("also"), "{shown}");
+        // Search finds the card by the joined username.
+        press(&mut app, &[Key::Char('/')]);
+        for c in "ann.lee".chars() {
+            app.key(Key::Char(c), Mods::default()).unwrap();
+        }
+        press(&mut app, &[Key::Enter]);
+        assert_eq!(app.people.as_ref().unwrap().list.len(), 1);
+        press(&mut app, &[Key::Esc]);
+        // Annie is joined by hand: m on Ann, then pick Annie.
+        let ann = app.people.as_ref().unwrap().list.iter().position(|person| person.room_id == "!wa/1@s.whatsapp.net").unwrap();
+        app.people.as_mut().unwrap().at = ann;
+        app.key(Key::Char('m'), Mods::default()).unwrap();
+        assert!(app.status.contains("who else is Ann"), "{}", app.status);
+        let annie = app.people.as_ref().unwrap().list.iter().position(|person| person.room_id == "!fb/7").unwrap();
+        app.people.as_mut().unwrap().at = annie;
+        app.key(Key::Enter, Mods::default()).unwrap();
+        let shown = screen(&mut app, 100, 40);
+        assert!(shown.contains("people  1") && shown.contains("on WhatsApp, Instagram and Messenger"), "{shown}");
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 100, 40).unwrap().save(format!("{path}/person-joined.png")).unwrap();
+        }
+        // Separate takes Annie off again.
+        let separate = app.people.as_ref().unwrap().spots.iter().find(|(_, target)| *target == Target::Separate("!fb/7".to_string())).map(|(spot, _)| (spot.x, spot.y)).unwrap();
+        app.click(separate.0, separate.1).unwrap();
+        assert!(screen(&mut app, 100, 40).contains("people  2"));
     }
 
     #[test]

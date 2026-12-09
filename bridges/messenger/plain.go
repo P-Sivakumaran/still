@@ -259,6 +259,8 @@ func (b *bridge) update(ctx context.Context, t *table.LSTable) ([]int64, error) 
 
 	// newest is the last thing that happened in each chat this update mentions.
 	newest := map[int64]int64{}
+	// direct are the chats with one person, by thread and room, for the address book.
+	var direct [][2]int64
 	thread := func(key int64, kind table.ThreadType, folder, title string, activity int64) error {
 		if !conversation(kind) {
 			return nil
@@ -268,6 +270,9 @@ func (b *bridge) update(ctx context.Context, t *table.LSTable) ([]int64, error) 
 			return err
 		}
 		newest[key] = max(newest[key], activity)
+		if kind.IsOneToOne() && kind != table.AI_BOT {
+			direct = append(direct, [2]int64{key, room})
+		}
 		if title == "" && !kind.IsOneToOne() {
 			title = b.members(ctx, t, key)
 		}
@@ -351,6 +356,9 @@ func (b *bridge) update(ctx context.Context, t *table.LSTable) ([]int64, error) 
 		return nil, err
 	}
 	b.deliver(append(events, changes...), rooms, moved)
+	if people := b.directPeople(ctx, direct, rooms); len(people) > 0 {
+		pipe.Deliver(object{"events": []object{}, "people": people})
+	}
 	if err = b.receipts(ctx, t); err != nil {
 		return nil, err
 	}
@@ -768,4 +776,28 @@ func join(lines []string) string {
 		}
 	}
 	return all
+}
+
+// directPeople is an address book entry for each direct chat whose person has a name.
+// A direct chat has the id of the person, so their contact name is under the thread.
+func (b *bridge) directPeople(ctx context.Context, direct [][2]int64, rooms object) []object {
+	var people []object
+	seen := map[int64]bool{}
+	for _, pair := range direct {
+		key, room := pair[0], pair[1]
+		if seen[room] {
+			continue
+		}
+		seen[room] = true
+		name, _ := rooms[roomID(room)].(string)
+		if name == "" {
+			if saved, err := b.saved.name(ctx, key); err == nil && !strings.HasPrefix(saved, "facebook ") {
+				name = saved
+			}
+		}
+		if name != "" {
+			people = append(people, object{"id": roomID(room), "name": name, "saved": false})
+		}
+	}
+	return people
 }
