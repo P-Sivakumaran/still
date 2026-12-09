@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -512,5 +513,14 @@ func TestSharedThingsAreShown(t *testing.T) {
 	}
 	if p := sealed(&waArmadilloXMA.ExtendedContentMessage{Ctas: []*waArmadilloXMA.ExtendedContentMessage_CTA{{NativeURL: proto.String("messenger://location_share?lat=51.5&long=-0.07")}}}); p.content["geo_uri"] != "geo:51.500000,-0.070000" {
 		t.Errorf("an encrypted place is %+v", p)
+	}
+}
+
+func TestARefusedRegistrationSaysWhy(t *testing.T) {
+	if got := registerRefusal(fmt.Errorf("failed to fetch ICDC metadata: %w", messagix.ErrICDCUnauthorized)); !strings.Contains(got, "sign in again") {
+		t.Error(got)
+	}
+	if got := registerRefusal(errors.New("failed to register: unexpected status code 429")); !strings.Contains(got, "status code 429") {
+		t.Error(got)
 	}
 }

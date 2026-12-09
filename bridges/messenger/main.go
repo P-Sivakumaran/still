@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -291,7 +292,7 @@ func (b *bridge) device(client *messagix.Client, me int64) error {
 		return nil
 	}
 	if err = client.RegisterE2EE(b.ctx, me); err != nil {
-		return stopped{errors.New("Messenger did not accept this Mac for encrypted chats. Try again later")}
+		return stopped{errors.New(registerRefusal(err))}
 	}
 	if err = device.Save(b.ctx); err != nil {
 		return stopped{errFile}
@@ -467,4 +468,21 @@ func (b *bridge) handleSecret(evt any) bool {
 		}
 	}
 	return true
+}
+
+// registerRefusal says why Messenger did not take this Mac for encrypted chats. The library's
+// reasons hold no keys or tokens, only what step failed, so the person can see them.
+func registerRefusal(err error) string {
+	const lead = "Messenger did not accept this Mac for encrypted chats"
+	switch {
+	case errors.Is(err, messagix.ErrICDCUnauthorized):
+		return lead + ": Facebook did not trust this sign-in for them. Unlink Messenger, sign in again, and link it"
+	case strings.Contains(err.Error(), "failed to send request"):
+		return lead + ": Facebook could not be reached. Check the connection and try again"
+	}
+	reason := err.Error()
+	if len(reason) > 160 {
+		reason = reason[:160]
+	}
+	return lead + " (" + reason + "). Try again later"
 }

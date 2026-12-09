@@ -4,9 +4,9 @@ go 1.27.4
 
 require (
 	github.com/rs/zerolog v1.35.1
-	go.mau.fi/mautrix-meta v0.2611.0
-	go.mau.fi/util v0.11.1
-	go.mau.fi/whatsmeow v0.0.0-20261116172437-19d61352436f
+	go.mau.fi/mautrix-meta v0.2611.1-0.20261209161258-8b4571022f49
+	go.mau.fi/util v0.11.2-0.20261208005826-acd4f4cf73e2
+	go.mau.fi/whatsmeow v0.0.0-20261208180039-2e604102efac
 	google.golang.org/protobuf v1.36.12
 	still/meta v0.0.0
 	still/pipe v0.0.0
@@ -36,7 +36,7 @@ require (
 	github.com/ncruces/go-sqlite3 v0.38.2 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
-	github.com/petermattis/goid v0.0.0-20261109124353-7cfa343ad0ab // indirect
+	github.com/petermattis/goid v0.0.0-20261202000921-637b57f4e54c // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.64.1 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
@@ -52,16 +52,16 @@ require (
 	go.mau.fi/libsignal v0.2.3 // indirect
 	go.mau.fi/zeroconfig v0.2.0 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
+	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
 	golang.org/x/image v0.48.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	lukechampine.com/adiantum v1.1.1 // indirect
-	maunium.net/go/mautrix v0.33.0 // indirect
+	maunium.net/go/mautrix v0.33.1-0.20261202125714-450fe6fead9e // indirect
 )
 
 replace still/pipe => ../pipe
