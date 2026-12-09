@@ -16,6 +16,7 @@ use crate::private::printable;
 use crate::store::{Hit, Reach, Readers, Store, Summary, CHAT_WINDOW};
 use crate::theme::{self, Theme, THEMES};
 use crate::helper::SignIn;
+use crate::links;
 use crate::login;
 use crate::voice;
 use crate::whatsapp::{self, Ask, Mode, Net, Note, Photo};
@@ -358,6 +359,8 @@ pub struct App {
     doing: Doing,
     /// Which message each line of the thread on screen belongs to.
     lines: Vec<(u16, usize)>,
+    /// Where each link on the screen is: x, y, width, and the link.
+    spans: Vec<(u16, u16, u16, String)>,
     /// The action and reaction words drawn under the thread.
     choices: Vec<Choice>,
     /// "< chats" on a narrow screen, where the list is not beside the thread.
@@ -511,6 +514,7 @@ impl App {
             picked: None,
             doing: Doing::Nothing,
             lines: Vec::new(),
+            spans: Vec::new(),
             choices: Vec::new(),
             back: None,
             accounts: Vec::new(),
@@ -2319,11 +2323,37 @@ impl App {
                 self.download(id, Arrival::Save(name), "Downloading needs a live connection");
                 self.unpick();
             }
-            (_, Key::Char('o')) => self.status = "there is nothing to open in this message".to_string(),
+            (_, Key::Char('o' | 'c')) => {
+                let all = links::find(item.text.as_deref().or(item.caption.as_deref()).unwrap_or(""));
+                match (all.first(), key) {
+                    (None, Key::Char('o')) => self.status = "there is nothing to open in this message".to_string(),
+                    (None, _) => self.status = "there is no link in this message".to_string(),
+                    (Some(first), Key::Char('o')) => {
+                        let first = first.clone();
+                        self.open_link(&first);
+                        if all.len() > 1 {
+                            self.status += &format!(". {} more links, click one to open it", all.len() - 1);
+                        }
+                    }
+                    _ => {
+                        let what = if all.len() > 1 { "links" } else { "link" };
+                        self.status = files::copy(&all.join("\n")).map_or_else(|err| err.to_string(), |()| format!("copied the {what}"));
+                    }
+                }
+                self.unpick();
+            }
             (_, Key::Esc | Key::Char('s' | 'q')) => self.unpick(),
             _ => {}
         }
         Ok(())
+    }
+
+    /// Opens a link in the browser, and says which site.
+    fn open_link(&mut self, link: &str) {
+        self.status = match links::open(link) {
+            Ok(()) => format!("opened {}", links::host(link).unwrap_or("the link")),
+            Err(err) => err.to_string(),
+        };
     }
 
     /// Whether `o` shows this in still.
@@ -2401,6 +2431,7 @@ impl App {
             ("r reply", Key::Char('r')),
             ("e react", Key::Char('e')),
             ("y copy", Key::Char('y')),
+            ("c copy link", Key::Char('c')),
             ("o open", Key::Char('o')),
             ("x unsend", Key::Char('x')),
             ("i edit", Key::Char('i')),
@@ -2731,10 +2762,13 @@ impl App {
             let hit = |placed: &&Placed| {
                 (placed.x..placed.x + placed.cols).contains(&x) && (placed.top..placed.top + i32::from(placed.rows)).contains(&y.into())
             };
+            let link = self.spans.iter().find(|(left, top, w, _)| *top == y && (*left..*left + *w).contains(&x)).map(|span| span.3.clone());
             if let Some(id) = self.placed.iter().find(hit).map(|placed| placed.event_id.clone())
                 && self.open_media(&id)
             {
                 // It is open, or playing.
+            } else if let Some(link) = link {
+                self.open_link(&link);
             } else if self.compose.is_none() || self.blank() {
                 self.compose = None;
                 self.unpick();
@@ -3245,6 +3279,7 @@ impl App {
         // The line above the writing, where the way back to the newest message goes.
         let rule = (self.open.is_some() && area.height >= WRITE_H).then(|| inner.bottom());
         self.lines.clear();
+        self.spans.clear();
         put(buf, area.x, area.y + 1, &"─".repeat(area.width.into()), area.width.into(), Style::new().fg(look.rule));
         let mut waiting: Vec<(u64, Icon, String)> =
             self.pending.iter().filter(|pending| self.open.as_ref() == Some(&pending.room)).map(|pending| (pending.n, pending.state, pending.text())).collect();
@@ -3375,6 +3410,7 @@ impl App {
                         if let Some(icon) = icon {
                             icon.draw(buf, x, y, *style);
                         }
+                        mark_links(buf, &mut self.spans, &self.items[*item], (x, y, room), text, look.accent);
                     }
                 }
                 Row::Picture { mine, block, bar, item, part, cols, rows } => {
@@ -3633,6 +3669,7 @@ impl App {
             ("cmd z", "undo. with shift, redo".to_string()),
             ("a", "attach a file".to_string()),
             ("s or click", "reply, react, or more".to_string()),
+            ("click a link", "open it. c in s copies it".to_string()),
             ("o", "open or play".to_string()),
             ("v", "record a voice note".to_string()),
             ("esc", "back to the chats".to_string()),
@@ -3805,6 +3842,29 @@ fn file_name(item: &Item) -> String {
         _ => return item.filename.clone().unwrap_or_else(|| "file".to_string()),
     };
     format!("still-{}.{end}", item.ts)
+}
+
+/// Colors the links in one line of a message, and remembers where they are for a click.
+fn mark_links(buf: &mut Buffer, spans: &mut Vec<(u16, u16, u16, String)>, item: &Item, (x, y, room): (u16, u16, usize), text: &str, color: Color) {
+    let all = links::find(item.text.as_deref().or(item.caption.as_deref()).unwrap_or(""));
+    if all.is_empty() {
+        return;
+    }
+    for (at, piece) in text.split_inclusive(' ').scan(0, |used, piece| {
+        let start = *used;
+        *used += piece.width();
+        Some((start, piece))
+    }) {
+        let word = piece.trim_end();
+        let Some(link) = links::under(&all, word, at == 0) else { continue };
+        let shown = if link.contains(word) { word } else { links::trim(word) };
+        let w = shown.width().min(room.saturating_sub(at)) as u16;
+        if w > 0 {
+            let (left, link) = (x + at as u16, link.clone());
+            buf.set_style(Rect::new(left, y, w, 1), Style::new().fg(color).add_modifier(Modifier::UNDERLINED));
+            spans.push((left, y, w, link));
+        }
+    }
 }
 
 /// Linking inside the app. The warning comes before anything is started.
@@ -4449,6 +4509,39 @@ mod tests {
         app.linking = None;
         app.hear(Net::Instagram, Note::Login);
         assert!(app.linking.is_none(), "no window opens for someone who left");
+    }
+
+    #[test]
+    fn a_link_opens_with_a_click_and_copies_alone() {
+        let (mut app, _asks, _note) = linked();
+        let link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG";
+        let event = json!({"type": "m.room.message", "event_id": "$wa/1/L", "room_id": app.open, "sender": "@wa/1", "origin_server_ts": now_ms() + 9000,
+            "content": {"msgtype": "m.text", "body": format!("this one {link}. so good")}});
+        app.store.import_bridge(&json!({"events": [event]})).unwrap();
+        app.reload().unwrap();
+        app.pane = Pane::Thread;
+        screen(&mut app, 60, 30);
+        let pieces: Vec<_> = app.spans.iter().filter(|span| span.3 == link).cloned().collect();
+        assert!(pieces.len() >= 2, "a long link is wrapped, and each piece can be clicked: {:?}", app.spans);
+        if let Ok(path) = std::env::var("STILL_PICTURES") {
+            glyphs::snapshot(&mut app, 60, 30).unwrap().save(format!("{path}/link.png")).unwrap();
+        }
+        let (x, y) = (pieces[1].0, pieces[1].1);
+        app.click(x, y).unwrap();
+        assert_eq!(app.status, "opened youtube.com");
+        assert!(app.picked.is_none(), "a click on a link does not pick the message");
+        app.status.clear();
+        let words = app.spans.iter().map(|span| span.1).max().unwrap() + 1;
+        app.click(x + 20, words).unwrap();
+        assert!(app.picked.is_some() && app.status.is_empty(), "a click beside it picks the message");
+        press(&mut app, &[Key::Char('c')]);
+        assert_eq!(files::pasted().unwrap(), link);
+        app.pick(app.items.iter().position(|item| item.event_id == "$wa/1/L").unwrap());
+        press(&mut app, &[Key::Char('o')]);
+        assert_eq!(app.status, "opened youtube.com");
+        app.pick(0);
+        press(&mut app, &[Key::Char('c')]);
+        assert_eq!(app.status, "there is no link in this message");
     }
 
     #[test]

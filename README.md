@@ -16,6 +16,7 @@ It talks to each network directly from your Mac. There is no server of ours, no 
 - Maps for shared places, and PDFs you can page through.
 - Posts and reels people share, with their picture. Instagram reels play when you click them.
 - Polls, events, contacts, and invites as text. You answer those on your phone.
+- Links you can click to open in your browser, or copy on their own.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
 - Pin, mute, archive, and drafts, which stay on your Mac.
@@ -56,7 +57,7 @@ Everything can be clicked. These are the keys worth knowing:
 | `esc` | go back |
 | `shift` or `alt` with arrows | select, or move by word, while writing |
 | `/` | find a chat or a message |
-| `s` | pick a message to reply, react, copy, edit, or unsend |
+| `s` | pick a message to reply, react, copy, edit, or unsend. `c` copies its link |
 | `.` | options for this chat |
 | `\` | fold the chat list |
 | `x` | hide or show messages |

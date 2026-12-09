@@ -13,6 +13,7 @@ pub mod edit;
 pub mod files;
 pub mod glyphs;
 pub mod helper;
+pub mod links;
 pub mod icons;
 pub mod input;
 pub mod login;
