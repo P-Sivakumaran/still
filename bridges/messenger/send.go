@@ -149,7 +149,7 @@ func (b *bridge) create(ctx context.Context, room int64, secret bool) error {
 	var task socket.Task
 	if secret {
 		if e2ee == nil || !e2ee.IsLoggedIn() {
-			return errOffline
+			return b.secretOffline()
 		}
 		task = &socket.CreateWhatsAppThreadTask{
 			WAJID: room, OfflineThreadKey: methods.GenerateEpochID(), ThreadType: table.ENCRYPTED_OVER_WA_ONE_TO_ONE,
@@ -360,7 +360,7 @@ func bare(emoji string) string { return strings.ReplaceAll(emoji, "️", "") }
 func (b *bridge) sendSecret(ctx context.Context, r pipe.Request, room int64, group bool, target string) error {
 	_, client := b.clients()
 	if client == nil || !client.IsLoggedIn() {
-		return errOffline
+		return b.secretOffline()
 	}
 	chat := types.NewJID(strconv.FormatInt(room, 10), types.MessengerServer)
 	if group {
@@ -491,4 +491,15 @@ func compose(r pipe.Request, key *waCommon.MessageKey, target string, up *whatsm
 	})
 	content.Content = &waConsumerApplication.ConsumerApplication_Content_DocumentMessage{DocumentMessage: document}
 	return wrap(content), about, err
+}
+
+// secretOffline says why an encrypted message cannot go, when encrypted chats are off.
+func (b *bridge) secretOffline() error {
+	b.mu.Lock()
+	off := b.secretOff != ""
+	b.mu.Unlock()
+	if off {
+		return errors.New("Not sent: encrypted chats are off on this Mac for now. Plain chats still work")
+	}
+	return errOffline
 }
