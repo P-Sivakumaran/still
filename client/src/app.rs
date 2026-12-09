@@ -4964,6 +4964,9 @@ mod tests {
         assert!(shown.contains("out for lunch"), "{shown}");
         if let Ok(path) = std::env::var("STILL_PICTURES") {
             glyphs::snapshot(&mut app, 90, 30).unwrap().save(format!("{path}/people-faces.png")).unwrap();
+            app.look = 3;
+            glyphs::snapshot(&mut app, 90, 30).unwrap().save(format!("{path}/people-faces-paper.png")).unwrap();
+            app.look = 0;
         }
         // Looked up just now, so not again.
         app.tick().unwrap();
@@ -4973,7 +4976,11 @@ mod tests {
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "124"}]})).unwrap();
         let ann = app.store.people().unwrap().into_iter().find(|person| person.name == "Ann").unwrap();
         assert_eq!((ann.about.as_str(), ann.picture.as_str(), ann.levels.len()), ("back", "123", 256));
-        // A removed picture is gone.
+        // A picture hidden from you keeps its id, so next week costs no download, and draws the pattern.
+        app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/61400000002@s.whatsapp.net", "about": "", "picture": "77", "levels": ""}]})).unwrap();
+        let bo = app.store.people().unwrap().into_iter().find(|person| person.name == "Bo").unwrap();
+        assert!(bo.picture == "77" && bo.levels.is_empty() && bo.checked > 0, "{bo:?}");
+                // A removed picture is gone.
         app.store.import_bridge(&json!({"events": [], "rooms": {}, "faces": [{"id": "!wa/1@s.whatsapp.net", "about": "back", "picture": "", "levels": ""}]})).unwrap();
         assert!(app.store.people().unwrap().iter().all(|person| person.levels.is_empty()));
         // Deleting the chat deletes the face.

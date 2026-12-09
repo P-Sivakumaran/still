@@ -70,9 +70,10 @@ fn brightness(color: Color) -> u32 {
 /// `levels` is the person's photo, or empty for their pattern.
 pub fn draw(buf: &mut Buffer, (x, y): (u16, u16), (cols, rows): (u16, u16), look: &Theme, room_id: &str, levels: &str) {
     if crate::store::is_face(levels) {
-        let (tone, ink) = (color(look, room_id), look.ink);
+        let (tone, lift) = (color(look, room_id), look.lift);
         // Light parts of the photo take the lighter color, so a light look does not show a negative.
-        let (dark, bright) = if brightness(tone) >= brightness(ink) { (ink, tone) } else { (tone, ink) };
+        // The other end is the raised color, not the screen, so the picture keeps its edge.
+        let (dark, bright) = if brightness(tone) >= brightness(lift) { (lift, tone) } else { (tone, lift) };
         let size = (u32::from(cols.max(1)), u32::from((rows * 2).max(1)));
         let at = |px: u16, py: u16| shade(dark, bright, light(levels.as_bytes(), (u32::from(px), u32::from(py)), size));
         for row in 0..rows {

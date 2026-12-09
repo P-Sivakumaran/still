@@ -469,7 +469,8 @@ impl Store {
             )?;
             let Some(picture) = face["picture"].as_str().filter(|id| id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric())) else { continue };
             match face["levels"].as_str() {
-                Some(levels) if levels.is_empty() == picture.is_empty() && (levels.is_empty() || is_face(levels)) => tx.execute(
+                // A picture id with no levels is a picture hidden from you: the pattern shows, and the id is remembered.
+                Some(levels) if levels.is_empty() || (is_face(levels) && !picture.is_empty()) => tx.execute(
                     "UPDATE faces SET picture = ?2, levels = ?3, checked = CAST(strftime('%s', 'now') AS INTEGER) WHERE room_id = ?1",
                     (room_id, picture, levels),
                 )?,

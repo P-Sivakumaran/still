@@ -142,6 +142,8 @@ type bridge struct {
 	retries map[types.MessageID]chan *events.MediaRetry
 	// After the phone fails to answer, others wait instead of each waiting in turn.
 	quietUntil time.Time
+	// People still asked for a face since the bridge started.
+	faced sync.Map
 }
 
 // newAliases pairs each hidden id with its phone number, once per run. still
@@ -251,11 +253,9 @@ func (b *bridge) handle(evt any) bool {
 	case *events.MediaRetry:
 		b.answerRetry(evt)
 	case *events.Picture:
-		askFace(b.canonical(evt.JID))
+		b.pictureChanged(b.canonical(evt.JID))
 	case *events.UserAbout:
-		if person := b.canonical(evt.JID); person.Server == types.DefaultUserServer || person.Server == types.HiddenUserServer {
-			go pipe.Deliver(object{"events": []object{}, "rooms": object{}, "faces": []object{{"id": roomID(person), "about": aboutLine(evt.Status)}}, "aliases": b.newAliases(), "me": b.me()})
-		}
+		go b.aboutChanged(b.canonical(evt.JID), evt.Status)
 	case *events.UndecryptableMessage:
 		b.deliver([]object{missed(evt, b)}, nil)
 	case *events.Disconnected:

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"go.mau.fi/whatsmeow/types"
+
+	"still/pipe"
 )
 
 func TestOnlyAPersonsOwnChatGetsAFace(t *testing.T) {
@@ -90,5 +92,25 @@ func TestAnAboutLineIsOneShortLine(t *testing.T) {
 	}
 	if got := aboutLine(strings.Repeat("é", 300)); len([]rune(got)) != mostAbout {
 		t.Errorf("%d runes", len([]rune(got)))
+	}
+}
+
+func TestOnlyPeopleStillAskedAboutAreLookedAtAgain(t *testing.T) {
+	b := &bridge{}
+	phone := types.NewJID("61400000001", types.DefaultUserServer)
+	b.pictureChanged(phone)
+	select {
+	case line := <-pipe.Faces:
+		t.Fatalf("asked about someone still never showed: %s", line)
+	default:
+	}
+	// still asked under the hidden id, so the answer goes back under it.
+	b.faced.Store(phone, "!wa/123@lid")
+	b.pictureChanged(phone)
+	if line := <-pipe.Faces; line != `{"id":"!wa/123@lid","picture":""}` {
+		t.Errorf("%s", line)
+	}
+	if pictureClient.CheckRedirect(nil, nil) == nil {
+		t.Error("a redirect is followed")
 	}
 }

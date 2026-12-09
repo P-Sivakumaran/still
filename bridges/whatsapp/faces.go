@@ -25,8 +25,11 @@ const (
 	mostFace    = 256 * 1024
 	mostAbout   = 140
 	facesAtOnce = 20
-	// Pictures are fetched one at a time, this far apart.
+	// Pictures are fetched one at a time, this far apart, and groups further apart.
 	facePause = time.Second
+	faceGap   = 3 * time.Second
+	// How long asks are dropped after WhatsApp refuses one.
+	faceQuiet = 5 * time.Minute
 )
 
 // faceAsk is one person still wants a face for, with the picture id it already has.
@@ -49,13 +52,17 @@ func parseFace(line string) (types.JID, string, bool) {
 }
 
 // faces answers still's asks in groups: one look-up for the about lines and picture ids,
-// then a small preview for each picture that changed.
+// then a small preview for each picture that changed. Groups are spaced out, and after
+// WhatsApp refuses one, asks are dropped for a while.
 func (b *bridge) faces() {
+	var quietUntil time.Time
 	for line := range pipe.Faces {
-		asks := map[types.JID]string{}
+		asks := map[types.JID]faceAsk{}
 		take := func(line string) {
 			if jid, known, ok := parseFace(line); ok {
-				asks[b.canonical(jid)] = known
+				var ask faceAsk
+				_ = json.Unmarshal([]byte(line), &ask)
+				asks[b.canonical(jid)] = faceAsk{ID: ask.ID, Picture: known}
 			}
 		}
 		take(line)
@@ -67,40 +74,52 @@ func (b *bridge) faces() {
 				more = false
 			}
 		}
-		if len(asks) == 0 || !b.client.IsLoggedIn() {
+		if len(asks) == 0 || !b.client.IsLoggedIn() || time.Now().Before(quietUntil) {
 			continue
 		}
-		jids := make([]types.JID, 0, len(asks))
-		for jid := range asks {
-			jids = append(jids, jid)
-		}
-		infos, err := b.client.GetUserInfo(b.ctx, jids)
+		found, err := b.lookUp(asks)
 		if err != nil {
-			continue
-		}
-		var found []object
-		for _, jid := range jids {
-			info, ok := infos[jid]
-			if !ok {
-				continue
-			}
-			face := object{"id": roomID(jid), "about": aboutLine(info.Status), "picture": info.PictureID}
-			if info.PictureID == "" {
-				face["levels"] = ""
-			} else if info.PictureID != asks[jid] {
-				levels, err := b.portrait(jid)
-				if err != nil {
-					continue
-				}
-				face["levels"] = levels
-				time.Sleep(facePause)
-			}
-			found = append(found, face)
+			quietUntil = time.Now().Add(faceQuiet)
 		}
 		if len(found) > 0 {
 			pipe.Deliver(object{"events": []object{}, "rooms": object{}, "faces": found, "aliases": b.newAliases(), "me": b.me()})
 		}
+		time.Sleep(faceGap)
 	}
+}
+
+// lookUp answers one group of asks, each under the id still asked with.
+func (b *bridge) lookUp(asks map[types.JID]faceAsk) ([]object, error) {
+	jids := make([]types.JID, 0, len(asks))
+	for jid, ask := range asks {
+		jids = append(jids, jid)
+		b.faced.Store(jid, ask.ID)
+	}
+	infos, err := b.client.GetUserInfo(b.ctx, jids)
+	if err != nil {
+		return nil, err
+	}
+	var found []object
+	for _, jid := range jids {
+		info, ok := infos[jid]
+		if !ok {
+			continue
+		}
+		ask := asks[jid]
+		face := object{"id": ask.ID, "about": aboutLine(info.Status), "picture": info.PictureID}
+		if info.PictureID == "" {
+			face["levels"] = ""
+		} else if info.PictureID != ask.Picture {
+			levels, err := b.portrait(jid)
+			if err != nil {
+				return found, err
+			}
+			face["levels"] = levels
+			time.Sleep(facePause)
+		}
+		found = append(found, face)
+	}
+	return found, nil
 }
 
 // portrait fetches the small preview WhatsApp keeps and turns it into levels.
@@ -120,6 +139,9 @@ func (b *bridge) portrait(jid types.JID) (string, error) {
 	return levels(picture), nil
 }
 
+// pictureClient follows no redirects, so a picture cannot come from anywhere else.
+var pictureClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // fetchPicture downloads a small picture, only from WhatsApp's own servers.
 func fetchPicture(ctx context.Context, address string) (image.Image, error) {
 	where, err := url.Parse(address)
@@ -132,7 +154,7 @@ func fetchPicture(ctx context.Context, address string) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := pictureClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -203,14 +225,23 @@ func aboutLine(status string) string {
 	return line
 }
 
-// askFace queues one person whose picture changed. A full queue drops it; the next look asks again.
-func askFace(jid types.JID) {
-	if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
+// pictureChanged looks again at someone whose picture WhatsApp says changed, only if
+// still asked about them since the bridge started. A full queue drops it.
+func (b *bridge) pictureChanged(jid types.JID) {
+	room, asked := b.faced.Load(jid)
+	if !asked {
 		return
 	}
-	line, _ := json.Marshal(faceAsk{ID: roomID(jid)})
+	line, _ := json.Marshal(faceAsk{ID: room.(string)})
 	select {
 	case pipe.Faces <- string(line):
 	default:
+	}
+}
+
+// aboutChanged passes on a new about line, only for someone still asked about.
+func (b *bridge) aboutChanged(jid types.JID, status string) {
+	if room, asked := b.faced.Load(jid); asked {
+		pipe.Deliver(object{"events": []object{}, "rooms": object{}, "faces": []object{{"id": room, "about": aboutLine(status)}}, "aliases": b.newAliases(), "me": b.me()})
 	}
 }
