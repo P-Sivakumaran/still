@@ -198,7 +198,7 @@ func (b *bridge) inputPeer(ctx context.Context, room string) (tg.InputPeerClass,
 
 // catchUp reads the chats that changed since still last saw them, newest chats first. The first
 // sync reads one page of each of the newest chats.
-func (b *bridge) catchUp(ctx context.Context, first bool) error {
+func (b *bridge) catchUp(ctx context.Context, api *tg.Client, first bool) error {
 	most := mostChats
 	if first {
 		most = firstChats
@@ -206,7 +206,7 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 	var dialogs tg.MessagesDialogsClass
 	var err error
 	for {
-		dialogs, err = b.client.API().MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: most})
+		dialogs, err = api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: most})
 		if err == nil || !waited(ctx, err) {
 			break
 		}
@@ -220,14 +220,6 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 	}
 	if _, _, err = b.learn(ctx, list.GetUsers(), list.GetChats()); err != nil {
 		return err
-	}
-	tops := map[string]int{}
-	for _, m := range list.GetMessages() {
-		if message, ok := m.(*tg.Message); ok {
-			if room, ok := roomOf(message.PeerID); ok {
-				tops[room] = message.ID
-			}
-		}
 	}
 	read := 0
 	for _, dialog := range list.GetDialogs() {
@@ -244,14 +236,26 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 			// A broadcast channel, which still does not show.
 			continue
 		}
-		have, err := b.saved.newest(ctx, room)
+		// The top message may be a notice, such as someone joining, so it comes from the dialog.
+		have, gap, err := b.saved.from(ctx, room)
 		if err != nil {
 			return err
 		}
-		if have >= tops[room] {
+		if have >= d.TopMessage && !gap {
 			continue
 		}
-		if err = b.history(ctx, room, have, first); err != nil {
+		// The gap is kept until every page of it is saved, so a sync that stops early tries again.
+		if err = b.saved.openGap(ctx, room, have); err != nil {
+			return err
+		}
+		if err = b.history(ctx, api, room, have, first); err != nil {
+			return err
+		}
+		// A notice on top is not saved as a message, so the newest moves past it here.
+		if err = b.saved.advance(ctx, room, d.TopMessage); err != nil {
+			return err
+		}
+		if err = b.saved.closeGap(ctx, room); err != nil {
 			return err
 		}
 		read++
@@ -263,7 +267,7 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 }
 
 // history saves a chat's newest messages, back to the newest one still has.
-func (b *bridge) history(ctx context.Context, room string, have int, first bool) error {
+func (b *bridge) history(ctx context.Context, api *tg.Client, room string, have int, first bool) error {
 	peer, err := b.inputPeer(ctx, room)
 	if err != nil {
 		return err
@@ -275,7 +279,7 @@ func (b *bridge) history(ctx context.Context, room string, have int, first bool)
 	}
 	for page := 0; page < pages; page++ {
 		time.Sleep(pause)
-		got, err := b.client.API().MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offset, Limit: firstPage, MinID: have})
+		got, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offset, Limit: firstPage, MinID: have})
 		if err != nil {
 			if waited(ctx, err) {
 				page--
@@ -287,22 +291,23 @@ func (b *bridge) history(ctx context.Context, room string, have int, first bool)
 		if !ok {
 			return nil
 		}
+		// Notices are not shown, but they count, so a page of them does not end the reading.
 		var all []*tg.Message
-		for _, m := range list.GetMessages() {
+		raw := list.GetMessages()
+		for _, m := range raw {
+			if offset == 0 || m.GetID() < offset {
+				offset = m.GetID()
+			}
 			if message, ok := shown(m); ok {
 				all = append(all, message)
-				if offset == 0 || message.ID < offset {
-					offset = message.ID
-				}
 			}
 		}
-		if len(all) == 0 {
-			return nil
+		if len(all) > 0 {
+			if err = b.messages(ctx, list.GetUsers(), list.GetChats(), all); err != nil {
+				return err
+			}
 		}
-		if err = b.messages(ctx, list.GetUsers(), list.GetChats(), all); err != nil {
-			return err
-		}
-		if len(list.GetMessages()) < firstPage || offset <= have+1 {
+		if len(raw) < firstPage || offset <= have+1 {
 			return nil
 		}
 	}

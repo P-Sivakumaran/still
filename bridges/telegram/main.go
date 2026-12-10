@@ -17,7 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gotd/td/crypto"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/updates"
@@ -117,7 +119,11 @@ func run(mode, dir string) error {
 	case mode == "sync" && !linked:
 		return errUnlinked
 	case mode == "link":
-		// A link that did not finish starts again from nothing.
+		// A link that did not finish starts again from nothing. If Telegram had already
+		// accepted it, still logs that session out first, so it leaves your devices.
+		if held, _ := keep.LoadSession(ctx); len(held) > 0 {
+			b.logOut()
+		}
 		if err = keep.forgetAll(ctx); err != nil {
 			return fmt.Errorf("session file: %w", err)
 		}
@@ -184,6 +190,8 @@ func (b *bridge) stay(linking bool) error {
 		b.mu.Unlock()
 		start := time.Now()
 		err = client.Run(b.ctx, func(ctx context.Context) error {
+			// The catch-up lives as long as this connection, and uses only this connection's client.
+			connected, api := ctx, client.API()
 			if linking {
 				if err := b.signIn(ctx); err != nil {
 					return err
@@ -202,13 +210,16 @@ func (b *bridge) stay(linking bool) error {
 					linking = false
 					emit(object{"type": "linked"})
 				}
-				if err := b.catchUp(ctx, first); err != nil {
-					emit(object{"type": "notice", "text": "Some Telegram chats did not load. The next sync tries again"})
-				}
-				if first {
-					emit(object{"type": "history", "progress": 100, "done": true})
-				}
-				emit(object{"type": "caught_up"})
+				// Live messages keep coming while old ones load.
+				go func() {
+					if err := b.catchUp(connected, api, first); err != nil && connected.Err() == nil {
+						emit(object{"type": "notice", "text": "Some Telegram chats did not load. The next sync tries again"})
+					}
+					if first {
+						emit(object{"type": "history", "progress": 100, "done": true})
+					}
+					emit(object{"type": "caught_up"})
+				}()
 			}})
 		})
 		b.setUp(false)
@@ -239,7 +250,7 @@ func explain(err error) error {
 	case tgerr.Is(err, "USER_DEACTIVATED_BAN"):
 		return errors.New("Telegram banned this account. Open Telegram to see why")
 	case tgerr.Is(err, "API_ID_INVALID", "API_ID_PUBLISHED_FLOOD"):
-		return fmt.Errorf("%w: Telegram refused the API ID. Unlink it and link it again with your own from my.telegram.org", errUnlinked)
+		return fmt.Errorf("%w: Telegram refused the API ID. Link again with your own key from my.telegram.org", errUnlinked)
 	case errors.Is(err, errUnlinked), errors.Is(err, errLogin):
 		return err
 	}
@@ -280,14 +291,16 @@ func (b *bridge) signIn(ctx context.Context) error {
 		emit(object{"type": "qr", "code": token.URL(), "net": "telegram"})
 		return nil
 	}
-	for tries := 0; tries < 5; tries++ {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-		_, err = qr.Auth(ctx, scanned, show)
-		cancel()
-		if !tgerr.Is(err, "PASSWORD_HASH_INVALID") {
-			break
-		}
+	waiting, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	_, err = qr.Auth(waiting, scanned, show)
+	cancel()
+	// The code was scanned, so only the password is asked again, not a new scan.
+	for tries := 0; tries < 4 && tgerr.Is(err, "PASSWORD_HASH_INVALID"); tries++ {
 		wrong = true
+		var word string
+		if word, err = password(ctx); err == nil {
+			_, err = auth.NewClient(b.client.API(), crypto.DefaultRand(), id, hash).Password(ctx, word)
+		}
 	}
 	switch {
 	case err == nil:

@@ -6,7 +6,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 "$root/scripts/build-bridge.sh"
 symbols=$(go tool nm "$root/client/target/debug/still-telegram")
 echo "$symbols" | grep -q 'tg.(\*Client).MessagesSendMessage' || { echo "symbol table is missing, so this proves nothing"; exit 1; }
-if echo "$symbols" | grep -E 'tg\.\(\*Client\)\.(MessagesReadHistory|ChannelsReadHistory|MessagesReadMessageContents|ChannelsReadMessageContents|MessagesSetTyping|AccountUpdateStatus|MessagesReadMentions|MessagesReadReactions|MessagesSetEncryptedTyping)$'; then
+# The client methods, and the request types, so a request sent another way is caught too.
+banned='MessagesReadHistory|ChannelsReadHistory|MessagesReadMessageContents|ChannelsReadMessageContents|MessagesSetTyping|AccountUpdateStatus|MessagesReadMentions|MessagesReadReactions|MessagesSetEncryptedTyping|MessagesReadDiscussion|MessagesReadSavedHistory|MessagesReadEncryptedHistory|MessagesReadFeaturedStickers|StoriesReadStories|MessagesReadQuickReply'
+if echo "$symbols" | grep -E "tg\.\(\*Client\)\.($banned)\$|tg\.\(\*($banned)Request\)\.Encode\$"; then
   echo "the bridge can do more than read and write messages"; exit 1
 fi
 echo "telegram build verification passed"
