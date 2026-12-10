@@ -198,7 +198,7 @@ func (b *bridge) inputPeer(ctx context.Context, room string) (tg.InputPeerClass,
 
 // catchUp reads the chats that changed since still last saw them, newest chats first. The first
 // sync reads one page of each of the newest chats.
-func (b *bridge) catchUp(ctx context.Context, first bool) error {
+func (b *bridge) catchUp(ctx context.Context, api *tg.Client, first bool) error {
 	most := mostChats
 	if first {
 		most = firstChats
@@ -206,7 +206,7 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 	var dialogs tg.MessagesDialogsClass
 	var err error
 	for {
-		dialogs, err = b.client.API().MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: most})
+		dialogs, err = api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: most})
 		if err == nil || !waited(ctx, err) {
 			break
 		}
@@ -248,7 +248,11 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 		if err = b.saved.openGap(ctx, room, have); err != nil {
 			return err
 		}
-		if err = b.history(ctx, room, have, first); err != nil {
+		if err = b.history(ctx, api, room, have, first); err != nil {
+			return err
+		}
+		// A notice on top is not saved as a message, so the newest moves past it here.
+		if err = b.saved.advance(ctx, room, d.TopMessage); err != nil {
 			return err
 		}
 		if err = b.saved.closeGap(ctx, room); err != nil {
@@ -263,7 +267,7 @@ func (b *bridge) catchUp(ctx context.Context, first bool) error {
 }
 
 // history saves a chat's newest messages, back to the newest one still has.
-func (b *bridge) history(ctx context.Context, room string, have int, first bool) error {
+func (b *bridge) history(ctx context.Context, api *tg.Client, room string, have int, first bool) error {
 	peer, err := b.inputPeer(ctx, room)
 	if err != nil {
 		return err
@@ -275,7 +279,7 @@ func (b *bridge) history(ctx context.Context, room string, have int, first bool)
 	}
 	for page := 0; page < pages; page++ {
 		time.Sleep(pause)
-		got, err := b.client.API().MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offset, Limit: firstPage, MinID: have})
+		got, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offset, Limit: firstPage, MinID: have})
 		if err != nil {
 			if waited(ctx, err) {
 				page--

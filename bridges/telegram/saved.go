@@ -109,8 +109,12 @@ func (s saved) peer(ctx context.Context, kind byte, id int64) (*peer, error) {
 func (s saved) name(ctx context.Context, id int64) (string, error) {
 	if id < 0 {
 		for _, kind := range []byte{'s', 'b'} {
-			if p, err := s.peer(ctx, kind, -id); err != nil || p != nil && p.name != "" {
-				return p.name, err
+			p, err := s.peer(ctx, kind, -id)
+			if err != nil {
+				return "", err
+			}
+			if p != nil && p.name != "" {
+				return p.name, nil
 			}
 		}
 		return "telegram channel", nil

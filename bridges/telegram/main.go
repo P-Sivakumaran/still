@@ -190,6 +190,8 @@ func (b *bridge) stay(linking bool) error {
 		b.mu.Unlock()
 		start := time.Now()
 		err = client.Run(b.ctx, func(ctx context.Context) error {
+			// The catch-up lives as long as this connection, and uses only this connection's client.
+			connected, api := ctx, client.API()
 			if linking {
 				if err := b.signIn(ctx); err != nil {
 					return err
@@ -210,7 +212,7 @@ func (b *bridge) stay(linking bool) error {
 				}
 				// Live messages keep coming while old ones load.
 				go func() {
-					if err := b.catchUp(ctx, first); err != nil && ctx.Err() == nil {
+					if err := b.catchUp(connected, api, first); err != nil && connected.Err() == nil {
 						emit(object{"type": "notice", "text": "Some Telegram chats did not load. The next sync tries again"})
 					}
 					if first {
@@ -248,7 +250,7 @@ func explain(err error) error {
 	case tgerr.Is(err, "USER_DEACTIVATED_BAN"):
 		return errors.New("Telegram banned this account. Open Telegram to see why")
 	case tgerr.Is(err, "API_ID_INVALID", "API_ID_PUBLISHED_FLOOD"):
-		return fmt.Errorf("%w: Telegram refused the API ID. Unlink it and link it again with your own from my.telegram.org", errUnlinked)
+		return fmt.Errorf("%w: Telegram refused the API ID. Link again with your own key from my.telegram.org", errUnlinked)
 	case errors.Is(err, errUnlinked), errors.Is(err, errLogin):
 		return err
 	}
