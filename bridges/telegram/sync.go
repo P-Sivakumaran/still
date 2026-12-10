@@ -236,27 +236,38 @@ func (b *bridge) catchUp(ctx context.Context, api *tg.Client, first bool) error 
 			// A broadcast channel, which still does not show.
 			continue
 		}
-		// The top message may be a notice, such as someone joining, so it comes from the dialog.
-		have, gap, err := b.saved.from(ctx, room)
+		// Record the current position before live handlers can update it.
+		// The gap is kept until every page of the hole is saved, so a sync that stops early tries again.
+		currentNewest, err := b.saved.newest(ctx, room)
 		if err != nil {
 			return err
 		}
-		if have >= d.TopMessage && !gap {
-			continue
-		}
-		// The gap is kept until every page of it is saved, so a sync that stops early tries again.
-		if err = b.saved.openGap(ctx, room, have); err != nil {
+		if err = b.saved.openGap(ctx, room, currentNewest); err != nil {
 			return err
 		}
-		if err = b.history(ctx, api, room, have, first); err != nil {
+		// The top message may be a notice, such as someone joining, so it comes from the dialog.
+		have, _, err := b.saved.from(ctx, room)
+		if err != nil {
+			return err
+		}
+		if have >= d.TopMessage {
+			if err = b.saved.closeGap(ctx, room); err != nil {
+				return err
+			}
+			continue
+		}
+		morePages, err := b.history(ctx, api, room, have, first)
+		if err != nil {
 			return err
 		}
 		// A notice on top is not saved as a message, so the newest moves past it here.
 		if err = b.saved.advance(ctx, room, d.TopMessage); err != nil {
 			return err
 		}
-		if err = b.saved.closeGap(ctx, room); err != nil {
-			return err
+		if !morePages {
+			if err = b.saved.closeGap(ctx, room); err != nil {
+				return err
+			}
 		}
 		read++
 		if first {
@@ -267,10 +278,11 @@ func (b *bridge) catchUp(ctx context.Context, api *tg.Client, first bool) error 
 }
 
 // history saves a chat's newest messages, back to the newest one still has.
-func (b *bridge) history(ctx context.Context, api *tg.Client, room string, have int, first bool) error {
+// It returns true if more pages remain after hitting the page limit.
+func (b *bridge) history(ctx context.Context, api *tg.Client, room string, have int, first bool) (morePages bool, err error) {
 	peer, err := b.inputPeer(ctx, room)
 	if err != nil {
-		return err
+		return false, err
 	}
 	offset := 0
 	pages := mostPages
@@ -285,11 +297,11 @@ func (b *bridge) history(ctx context.Context, api *tg.Client, room string, have 
 				page--
 				continue
 			}
-			return err
+			return false, err
 		}
 		list, ok := got.AsModified()
 		if !ok {
-			return nil
+			return false, nil
 		}
 		// Notices are not shown, but they count, so a page of them does not end the reading.
 		var all []*tg.Message
@@ -304,12 +316,12 @@ func (b *bridge) history(ctx context.Context, api *tg.Client, room string, have 
 		}
 		if len(all) > 0 {
 			if err = b.messages(ctx, list.GetUsers(), list.GetChats(), all); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if len(raw) < firstPage || offset <= have+1 {
-			return nil
+			return false, nil
 		}
 	}
-	return nil
+	return true, nil
 }

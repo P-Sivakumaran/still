@@ -259,14 +259,19 @@ func (b *bridge) learn(ctx context.Context, users []tg.UserClass, chats []tg.Cha
 			}
 			rooms[roomID('c', c.ID)] = c.Title
 		case *tg.Channel:
-			if c.Min {
-				continue
-			}
 			if c.Broadcast {
 				// Kept only to name its posts in groups. still does not show the channel itself.
-				if err := b.saved.setPeer(ctx, peer{kind: 'b', id: c.ID, name: c.Title}); err != nil {
+				// Save even min channels - their title is still valid for display.
+				hash := c.AccessHash
+				if c.Min {
+					hash = 0
+				}
+				if err := b.saved.setPeer(ctx, peer{kind: 'b', id: c.ID, hash: hash, name: c.Title}); err != nil {
 					return nil, nil, err
 				}
+				continue
+			}
+			if c.Min {
 				continue
 			}
 			if err := b.saved.setPeer(ctx, peer{kind: 's', id: c.ID, hash: c.AccessHash, name: c.Title, username: c.Username}); err != nil {
