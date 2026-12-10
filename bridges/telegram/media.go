@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -44,7 +45,7 @@ func shape(m *tg.Message) (kind string, content object, keep *file) {
 			return "", nil, nil
 		}
 		info := object{"mimetype": "image/jpeg", "w": w, "h": h, "size": bytes}
-		return "m.room.message", caption(object{"msgtype": "m.image", "filename": "photo.jpg", "info": info}, "photo"),
+		return "m.room.message", caption(object{"msgtype": "m.image", "filename": "photo", "info": info}, "photo"),
 			&file{kind: 'p', id: photo.ID, hash: photo.AccessHash, ref: photo.FileReference, size: size}
 	case *tg.MessageMediaDocument:
 		doc, ok := media.Document.(*tg.Document)
@@ -56,7 +57,7 @@ func shape(m *tg.Message) (kind string, content object, keep *file) {
 		}
 		keep = &file{kind: 'd', id: doc.ID, hash: doc.AccessHash, ref: doc.FileReference}
 		info := object{"mimetype": doc.MimeType, "size": doc.Size}
-		name := "file"
+		name := ""
 		var video *tg.DocumentAttributeVideo
 		var audio *tg.DocumentAttributeAudio
 		var sticker *tg.DocumentAttributeSticker
@@ -85,26 +86,32 @@ func shape(m *tg.Message) (kind string, content object, keep *file) {
 			return "m.room.message", object{"msgtype": "m.text", "body": "[" + strings.TrimSpace("animated sticker "+sticker.Alt) + "]"}, nil
 		case video != nil:
 			info["w"], info["h"], info["duration"] = video.W, video.H, int64(video.Duration*1000)
-			content = object{"msgtype": "m.video", "filename": name, "info": info}
 			fallback := "video"
 			if video.RoundMessage {
 				fallback = "video note"
 			}
 			if gif {
-				content["fi.mau.gif"] = true
 				fallback = "gif"
 			}
-			return "m.room.message", caption(content, fallback), keep
+			// With no caption, the body is the file name, so still shows no made-up caption.
+			name = cmp.Or(name, fallback)
+			content = object{"msgtype": "m.video", "filename": name, "info": info}
+			if gif {
+				content["fi.mau.gif"] = true
+			}
+			return "m.room.message", caption(content, name), keep
 		case audio != nil:
 			info["duration"] = int64(audio.Duration) * 1000
+			name = cmp.Or(name, "audio")
 			content = object{"msgtype": "m.audio", "filename": name, "info": info}
 			if audio.Voice {
 				content["org.matrix.msc3245.voice"] = object{}
 				delete(content, "filename")
 				return "m.room.message", caption(content, "voice note"), keep
 			}
-			return "m.room.message", caption(content, "audio"), keep
+			return "m.room.message", caption(content, name), keep
 		}
+		name = cmp.Or(name, "file")
 		return "m.room.message", caption(object{"msgtype": pipe.FileKind(doc.MimeType), "filename": name, "info": info}, name), keep
 	}
 	return "", nil, nil

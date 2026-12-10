@@ -37,6 +37,7 @@ func openSaved(ctx context.Context, db *sql.DB) (saved, error) {
 		CREATE TABLE IF NOT EXISTS messages (room TEXT NOT NULL, id INTEGER NOT NULL, sender INTEGER NOT NULL, PRIMARY KEY (room, id));
 		CREATE TABLE IF NOT EXISTS files (room TEXT NOT NULL, id INTEGER NOT NULL, kind TEXT NOT NULL, file INTEGER NOT NULL, hash INTEGER NOT NULL,
 			ref BLOB NOT NULL, size TEXT NOT NULL, PRIMARY KEY (room, id));
+		CREATE TABLE IF NOT EXISTS gaps (room TEXT PRIMARY KEY, low INTEGER NOT NULL);
 		CREATE TABLE IF NOT EXISTS reactions (room TEXT NOT NULL, id INTEGER NOT NULL, user INTEGER NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (room, id, user));`)
 	return saved{db}, err
 }
@@ -83,7 +84,7 @@ func (s saved) StoreSession(ctx context.Context, data []byte) error {
 }
 
 func (s saved) forgetAll(ctx context.Context) error {
-	return s.do(ctx, "DELETE FROM keys; DELETE FROM session; DELETE FROM state; DELETE FROM channels; DELETE FROM peers; DELETE FROM chats; DELETE FROM messages; DELETE FROM files; DELETE FROM reactions;")
+	return s.do(ctx, "DELETE FROM keys; DELETE FROM session; DELETE FROM state; DELETE FROM channels; DELETE FROM peers; DELETE FROM chats; DELETE FROM messages; DELETE FROM files; DELETE FROM reactions; DELETE FROM gaps;")
 }
 
 func (s saved) setPeer(ctx context.Context, p peer) error {
@@ -106,6 +107,14 @@ func (s saved) peer(ctx context.Context, kind byte, id int64) (*peer, error) {
 
 // name is what still calls a person, even one Telegram has not described yet.
 func (s saved) name(ctx context.Context, id int64) (string, error) {
+	if id < 0 {
+		for _, kind := range []byte{'s', 'b'} {
+			if p, err := s.peer(ctx, kind, -id); err != nil || p != nil && p.name != "" {
+				return p.name, err
+			}
+		}
+		return "telegram channel", nil
+	}
 	p, err := s.peer(ctx, 'u', id)
 	if err != nil || p == nil || p.name == "" {
 		return "telegram " + strconv.FormatInt(id, 10), err
@@ -207,6 +216,24 @@ func (s saved) react(ctx context.Context, room string, id int, user int64, emoji
 func (s saved) newest(ctx context.Context, room string) (newest int, err error) {
 	_, err = s.one(ctx, []any{&newest}, "SELECT newest FROM chats WHERE room = ?", room)
 	return
+}
+
+// from is where reading a chat starts: the bottom of a gap a sync left unfinished, or else the
+// newest message still has.
+func (s saved) from(ctx context.Context, room string) (low int, gap bool, err error) {
+	if gap, err = s.one(ctx, []any{&low}, "SELECT low FROM gaps WHERE room = ?", room); gap || err != nil {
+		return low, gap, err
+	}
+	low, err = s.newest(ctx, room)
+	return low, false, err
+}
+
+func (s saved) openGap(ctx context.Context, room string, low int) error {
+	return s.do(ctx, "INSERT OR IGNORE INTO gaps VALUES (?, ?)", room, low)
+}
+
+func (s saved) closeGap(ctx context.Context, room string) error {
+	return s.do(ctx, "DELETE FROM gaps WHERE room = ?", room)
 }
 
 func (s saved) advance(ctx context.Context, room string, newest int) error {

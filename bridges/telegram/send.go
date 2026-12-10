@@ -131,8 +131,7 @@ func (b *bridge) transmit(r pipe.Request) error {
 		return b.deleted(ctx, map[int]string{id: r.Chat})
 	case r.React != nil:
 		id := messageOf(r.React)
-		// Telegram names its heart without the emoji variation mark.
-		emoji := strings.ReplaceAll(r.Emoji, "\uFE0F", "")
+		emoji := telegramEmoji(r.Emoji)
 		var reaction []tg.ReactionClass
 		if emoji != "" {
 			reaction = []tg.ReactionClass{&tg.ReactionEmoji{Emoticon: emoji}}
@@ -251,4 +250,17 @@ func (b *bridge) upload(ctx context.Context, client *telegram.Client, f *pipe.Fi
 		attributes = []tg.DocumentAttributeClass{&tg.DocumentAttributeAudio{Voice: true, Duration: int(f.Seconds)}}
 	}
 	return &tg.InputMediaUploadedDocument{File: uploaded, MimeType: mime, Attributes: attributes}, nil
+}
+
+// telegramEmoji is the reaction Telegram accepts for one from still's picker. Telegram names its heart
+// without the emoji variation mark, and has no 😂 or 😮, so their nearest ones go instead.
+func telegramEmoji(emoji string) string {
+	emoji = strings.ReplaceAll(emoji, "\uFE0F", "")
+	switch emoji {
+	case "😂":
+		return "🤣"
+	case "😮":
+		return "😱"
+	}
+	return emoji
 }

@@ -536,7 +536,12 @@ pub(crate) fn converse(
             }
             "error" if message["unlinked"] == true => {
                 say(Note::Unlinked);
-                bail!("{name} is not linked; use --{} link", net.slug());
+                // The bridge may say why, such as a refused API key. Telegram links only in the window.
+                let how = if net == Net::Telegram { "link it in the still window: press w".to_string() } else { format!("use --{} link", net.slug()) };
+                match message["text"].as_str().filter(|text| !text.ends_with("is not linked")) {
+                    Some(text) => bail!("{}. {how}", private::printable(text)),
+                    None => bail!("{name} is not linked; {how}"),
+                }
             }
             "error" => bail!("{}", private::printable(message["text"].as_str().unwrap_or("bridge error"))),
             other => bail!("unknown bridge message {}", private::printable(other)),

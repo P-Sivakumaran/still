@@ -46,8 +46,13 @@ func senderOf(m *tg.Message, me int64) int64 {
 	if m.Out {
 		return me
 	}
-	if from, ok := m.FromID.(*tg.PeerUser); ok {
+	switch from := m.FromID.(type) {
+	case *tg.PeerUser:
 		return from.UserID
+	case *tg.PeerChannel:
+		// Posted as a channel, or by an anonymous admin as the group. A negative id keeps it
+		// apart from people.
+		return -from.ChannelID
 	}
 	if user, ok := m.PeerID.(*tg.PeerUser); ok {
 		return user.UserID
@@ -168,14 +173,18 @@ func (b *bridge) edit(ctx context.Context, m *tg.Message) (object, error) {
 	if !ok {
 		return nil, nil
 	}
+	// Telegram also sends this for a link preview filled in later, or new bot buttons. Those are not edits.
+	if m.EditHide || m.EditDate == 0 {
+		return nil, nil
+	}
+	if known, err := b.saved.known(ctx, room, m.ID); err != nil || !known {
+		return nil, err
+	}
 	sender, err := b.saved.sender(ctx, room, m.ID)
-	if err != nil || sender == 0 {
+	if err != nil {
 		return nil, err
 	}
 	when := int64(m.EditDate) * 1000
-	if when == 0 {
-		when = int64(m.Date) * 1000
-	}
 	target := eventID(room, m.ID)
 	// A changed caption keeps the photo. A message whose media is new shows the new one.
 	_, changed, keep := shape(m)
@@ -250,7 +259,14 @@ func (b *bridge) learn(ctx context.Context, users []tg.UserClass, chats []tg.Cha
 			}
 			rooms[roomID('c', c.ID)] = c.Title
 		case *tg.Channel:
-			if c.Broadcast || c.Min {
+			if c.Min {
+				continue
+			}
+			if c.Broadcast {
+				// Kept only to name its posts in groups. still does not show the channel itself.
+				if err := b.saved.setPeer(ctx, peer{kind: 'b', id: c.ID, name: c.Title}); err != nil {
+					return nil, nil, err
+				}
 				continue
 			}
 			if err := b.saved.setPeer(ctx, peer{kind: 's', id: c.ID, hash: c.AccessHash, name: c.Title, username: c.Username}); err != nil {

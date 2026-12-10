@@ -72,7 +72,7 @@ There are no notification banners, because macOS stores their text outside still
 - **Linking is a code you scan with Telegram on your phone.** Telegram gives still its own session key, kept in the encrypted Telegram file. It shows up in Telegram's Devices list as "still" on macOS.
 - **Your two-step verification password** is sent once, to Telegram only, and isn't saved.
 - **Unlinking asks Telegram to log still out,** then empties the file. You can also end the session from Telegram's Devices list.
-- **Telegram can read ordinary chats.** Only secret chats are end-to-end encrypted, and still doesn't show those. Broadcast channels aren't shown either.
+- **Telegram can read ordinary chats.** Only secret chats are end-to-end encrypted, and still doesn't show those. Broadcast channels aren't shown either. still keeps only a channel's name, to show who posted when a channel writes in a group.
 - **Photos, videos, voice notes and files download from Telegram's servers** when you open them, or when "media in chats" says to. Each one stops at 32 MB. A view-once photo or video is never downloaded.
 - **Telegram's file servers are reached on port 443 only,** like everything else still does.
 - **Reactions are kept one per person per message,** in the encrypted Telegram file, so still can tell when someone takes theirs back.
