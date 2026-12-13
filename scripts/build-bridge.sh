@@ -11,6 +11,18 @@ for net in $NETS; do
   if go mod verify 2>&1 | grep -v -e '^still/[a-z]* v0.0.0: missing ziphash' -e '^all modules verified$'; then
     echo "a downloaded module does not match its checksum"; exit 1
   fi
-  CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$out/still-$net" .
+  if [ "$net" = signal ]; then
+    # libsignal is C. The other bridges stay without cgo, and this env does not leak.
+    (
+      "$root/scripts/build-libsignal.sh"
+      cache="$root/client/target/libsignal"
+      export CGO_ENABLED=1
+      export LIBRARY_PATH="$cache"
+      export CGO_LDFLAGS="-L$cache -lc++ -framework CoreFoundation -framework Security -framework SystemConfiguration"
+      go build -mod=readonly -trimpath -o "$out/still-$net" .
+    )
+  else
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$out/still-$net" .
+  fi
   echo "built $out/still-$net"
 done

@@ -1,19 +1,17 @@
-# Plan: Telegram, iMessage, and Signal
+# Plan: Signal and SimpleX
 
 Three new networks, each built as a bridge like the existing ones. Each milestone is one pull request that leaves `main` working. PRs are stacked: each branches from the one before, and the order is listed in its body. Nothing is merged until the owner says so.
 
 ## How to resume
 
-1. Read this file (`ROADMAP.md`). The first unticked box is where work stopped.
+1. Read this file (`ROADMAP.md`). The open work is Signal, then SimpleX. iMessage is written below and waits.
 2. `git fetch` and check out the branch named on that milestone. If it doesn't exist, branch from the previous milestone's branch, or from `main` if that one is merged.
 3. Every ticked box was pushed in the same commit that ticked it. Finish the open box, run the milestone's checks, push, and tick it.
 4. The definition of done below applies to every milestone.
 
 ## What the spikes found (10 December 2026)
 
-- **Licences.** still is AGPL-3.0. mautrix-signal, libsignal and mautrix-imessage are AGPL-3.0, gotd is MIT, and whatsmeow is MPL-2.0. All are compatible.
-- **Telegram.** gotd (`github.com/gotd/td` v0.179.0) is pure Go, so it keeps `CGO_ENABLED=0`. All its built-in server addresses use port 443. A test connection from inside the unchanged `whatsapp.sb` sandbox got an answer.
-  - Each person needs their own API ID and hash from my.telegram.org. still never embeds another app's keys.
+- **Licences.** still is AGPL-3.0. mautrix-signal, libsignal and mautrix-imessage are AGPL-3.0, and whatsmeow is MPL-2.0. All are compatible.
 - **Signal.** `go.mau.fi/mautrix-signal/pkg/signalmeow` needs `libsignal_ffi.a`, built from Rust at the libsignal commit the module pins (`10415b1c` for the version checked). That bridge alone needs `CGO_ENABLED=1`.
   - still builds libsignal from source. It never downloads a prebuilt binary.
   - The spike built `libsignal_ffi.a` (130 MB) at that commit with the installed Rust in 7.5 minutes, so the build needs caching.
@@ -41,25 +39,11 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 - [x] Each bridge picks its sandbox profile (`Net::sandbox`). The default stays `whatsapp.sb`.
 - [x] Test: number keys pick only networks that exist, and links are indexed by network.
 
-### M1: Telegram, linking and text. Branch `feat/telegram`
-- [x] `bridges/telegram` with gotd. `session.db` is encrypted, the same way as the other bridges.
-- [x] Linking:
-  - API ID and hash, entered once and stored encrypted;
-  - a QR login, reusing the WhatsApp code screen;
-  - a prompt for the two-step verification password.
-- [x] Sync: recent direct chats and groups, with a gentle first pass that honours `FLOOD_WAIT`. Channels and secret chats are left out, and the docs say so.
-- [x] Live updates. Text in: replies, edits, deletes. Text out: send, reply, edit, unsend. Reactions moved to M2.
-- [x] `verify-telegram-build.sh` bans `SetTyping`, `UpdateStatus` and `ReadHistory`.
-- [ ] Definition of done.
+### Removed: Telegram
 
-### M2: Telegram, media and people. Branch `feat/telegram-media`
-- [x] Photos, files, voice notes, stickers: downloads are asked for on demand, as with the other networks. Animated stickers stay in brackets.
-- [x] Sending photos, files, and voice notes.
-- [x] Reactions, in and out. One per person; custom emoji are left out.
-- [x] Address-book cards from contacts and direct chats, with the @username. Done in M1.
-- [ ] Definition of done.
+Telegram linked, synced, and showed media, then was taken out. The bridge, the network, and the docs are gone. Chats, contacts, and the key that opened its login are deleted. Do not put Telegram back.
 
-### M3: a stable signing identity. Branch `feat/stable-signing`
+### M3: a stable signing identity. Branch `feat/stable-signing`. Held until Signal and SimpleX link.
 - [ ] `scripts/` makes or finds a local self-signed code-signing identity, with the owner's consent. `build-app.sh` signs with it when present, and falls back to ad hoc otherwise.
 - [ ] Docs explain why Full Disk Access and Automation survive updates only with it.
 
@@ -77,9 +61,9 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 - [ ] Definition of done.
 
 ### M6: Signal, build and link. Branch `feat/signal`
-- [ ] `scripts/build-libsignal.sh` fetches the pinned commit and builds `libsignal-ffi`, cached under `client/target`.
-- [ ] `bridges/signal` with signalmeow, `CGO_ENABLED=1` for this bridge only.
-- [ ] Linking by QR as a secondary device.
+- [x] `scripts/build-libsignal.sh` fetches the pinned commit and builds `libsignal-ffi`, cached under `client/target`.
+- [x] `bridges/signal` with signalmeow, `CGO_ENABLED=1` for this bridge only.
+- [x] Linking by QR as a secondary device. Tried with a real account on 14 December 2026: the phone linked, and a later sync connected. No new text arrived while it was open.
 - [ ] Definition of done for linking.
 
 ### M7: Signal, messages and media. Branch `feat/signal-messages`
@@ -88,6 +72,12 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 - [ ] Confirm signalmeow doesn't send read receipts on its own, and that the build check bans them.
 - [ ] Definition of done.
 
+### M8: SimpleX, linking and text. Branch `feat/simplex`
+- [ ] Build `simplex-chat` from source. still does not download a prebuilt binary.
+- [ ] `bridges/simplex` starts only that program and talks to its local WebSocket. The sandbox allows that one program and localhost, and nothing else.
+- [ ] Linking creates a profile and a one-time invitation. Text in and out.
+- [ ] Definition of done for linking and text.
+
 ## Order
 
-Telegram first: lowest risk, and Telegram supports it officially. iMessage next: no account risk, but it needs the signing identity and the owner's permission grants. Signal last: the heaviest build.
+Signal first: the spike already chose signalmeow, and linking is a QR code like WhatsApp. SimpleX next: it has no Go library, so the bridge talks to the official program. iMessage waits: it needs the signing identity and Full Disk Access.

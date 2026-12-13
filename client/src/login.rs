@@ -13,6 +13,9 @@ pub const ENCRYPTED: [&str; 3] = [
 ];
 
 pub fn steps(net: Net) -> [String; 7] {
+    if !matches!(net, Net::Instagram | Net::Messenger) {
+        return ["This network links with a code on your phone.", "", "", "", "", "", ""].map(str::to_string);
+    }
     let site = if net == Net::Messenger { "facebook.com" } else { "instagram.com" };
     [
         &format!("1  Open a private browser window and log in to {site}."),
@@ -30,7 +33,9 @@ pub fn steps(net: Net) -> [String; 7] {
 fn wanted(net: Net) -> ([&'static str; 3], &'static [&'static str]) {
     match net {
         Net::Messenger => (["xs", "c_user", "datr"], &["sb", "fr"]),
-        _ => (["sessionid", "csrftoken", "ds_user_id"], &["mid", "ig_did", "datr"]),
+        Net::Instagram => (["sessionid", "csrftoken", "ds_user_id"], &["mid", "ig_did", "datr"]),
+        // A code, not cookies. An empty name never matches a copied login.
+        Net::WhatsApp | Net::Signal => (["", "", ""], &[]),
     }
 }
 

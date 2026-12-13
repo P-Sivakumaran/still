@@ -447,7 +447,7 @@ impl Args {
                 "--whatsapp" => account = Some((whatsapp::Net::WhatsApp, need_text(&mut tokens, "--whatsapp")?)),
                 "--instagram" => account = Some((whatsapp::Net::Instagram, need_text(&mut tokens, "--instagram")?)),
                 "--messenger" => account = Some((whatsapp::Net::Messenger, need_text(&mut tokens, "--messenger")?)),
-                "--telegram" => account = Some((whatsapp::Net::Telegram, need_text(&mut tokens, "--telegram")?)),
+                "--signal" => account = Some((whatsapp::Net::Signal, need_text(&mut tokens, "--signal")?)),
                 "--chats" => chats = true,
                 "--demo" => demo = true,
                 "update" | "--update" => update = true,
@@ -551,7 +551,7 @@ fn help() -> &'static str {
      --whatsapp link|sync|unlink   WhatsApp, saved encrypted on this Mac\n\
      --instagram link|sync|unlink  Instagram, the same way\n\
      --messenger link|sync|unlink  Messenger, the same way\n\
-     --telegram sync|unlink        Telegram. Link it in the window\n\
+     --signal link|sync|unlink     Signal, a linked device. Older messages stay on your phone\n\
      --chats          list saved chats\n\
      --chat NAME      open one saved chat; add --window or --shelf for pixels\n\
      --fixture FILE   JSON array of events, or a /sync payload\n\

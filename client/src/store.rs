@@ -990,6 +990,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn telegram_rows_are_deleted_and_other_chats_stay() {
+        let mut store = Store::in_memory().unwrap();
+        store
+            .import_bridge(&serde_json::json!({
+                "me": "@tg/9",
+                "rooms": {"!tg/u1": "Ada", "!wa/1@s.whatsapp.net": "Bea"},
+                "people": [{"id": "!tg/u1", "name": "Ada", "phone": "+15551212", "handle": "@ada", "saved": true}],
+                "events": [
+                    {"type": "m.room.message", "event_id": "$tg/u1/1", "room_id": "!tg/u1", "sender": "@tg/1",
+                     "origin_server_ts": 5, "content": {"msgtype": "m.text", "body": "secret words"}},
+                    {"type": "m.room.message", "event_id": "$wa/1", "room_id": "!wa/1@s.whatsapp.net", "sender": "@wa/1",
+                     "origin_server_ts": 6, "content": {"msgtype": "m.text", "body": "keep this"}}
+                ]
+            }))
+            .unwrap();
+        store.set("mute:!tg/u1", "yes").unwrap();
+        store.set("pin:!wa/1@s.whatsapp.net", "yes").unwrap();
+        store.conn.execute("INSERT INTO notes (room_id, text) VALUES ('!tg/u1', 'private note')", []).unwrap();
+        store.conn.execute("INSERT INTO joins (room_id, main) VALUES ('!wa/1@s.whatsapp.net', '!tg/u1')", []).unwrap();
+        store.conn.execute("INSERT INTO receipts VALUES ('!tg/u1', '@tg/1', 5, 0, 0)", []).unwrap();
+        store.conn.execute("INSERT INTO room_features (room_id, raw) VALUES ('!tg/u1', '{}')", []).unwrap();
+        store.conn.execute("INSERT INTO hidden_ids (id) VALUES ('tg/u1'), ('wa/9@lid')", []).unwrap();
+        store.conn.execute("INSERT OR IGNORE INTO me (sender) VALUES ('@wa/9')", []).unwrap();
+        store.erase("!tg/", true).unwrap();
+        let left: i64 = store
+            .conn
+            .query_row(
+                "SELECT
+                    (SELECT count(*) FROM events WHERE room_id LIKE '!tg/%' OR event_id LIKE '$tg/%' OR instr(raw, 'secret words'))
+                  + (SELECT count(*) FROM rooms WHERE room_id LIKE '!tg/%')
+                  + (SELECT count(*) FROM people WHERE room_id LIKE '!tg/%' OR phone = '+15551212' OR handle = '@ada')
+                  + (SELECT count(*) FROM notes WHERE room_id LIKE '!tg/%' OR text = 'private note')
+                  + (SELECT count(*) FROM joins WHERE room_id LIKE '!tg/%' OR main LIKE '!tg/%')
+                  + (SELECT count(*) FROM receipts WHERE room_id LIKE '!tg/%' OR person LIKE '@tg/%')
+                  + (SELECT count(*) FROM room_features WHERE room_id LIKE '!tg/%')
+                  + (SELECT count(*) FROM me WHERE sender LIKE '@tg/%')
+                  + (SELECT count(*) FROM hidden_ids WHERE id LIKE 'tg/%')
+                  + (SELECT count(*) FROM settings WHERE name LIKE 'mute:!tg/%' OR name LIKE 'pin:!tg/%' OR name LIKE 'archive:!tg/%')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(store.chat("!wa/1@s.whatsapp.net").unwrap()[0].blurb(), "keep this");
+        assert_eq!(store.settings().unwrap().iter().find(|(name, _)| name == "pin:!wa/1@s.whatsapp.net").map(|(_, value)| value.as_str()), Some("yes"));
+        let mine: Vec<String> = store.conn.prepare("SELECT sender FROM me").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(mine, ["@wa/9"]);
+        let hidden: i64 = store.conn.query_row("SELECT count(*) FROM hidden_ids WHERE id = 'wa/9@lid'", [], |row| row.get(0)).unwrap();
+        assert_eq!(hidden, 1);
+    }
+
+    #[test]
     fn people_you_join_share_one_card_until_separated() {
         let mut store = Store::in_memory().unwrap();
         let people = serde_json::json!([

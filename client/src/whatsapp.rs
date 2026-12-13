@@ -32,11 +32,11 @@ pub enum Net {
     WhatsApp,
     Instagram,
     Messenger,
-    Telegram,
+    Signal,
 }
 
 impl Net {
-    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger, Net::Telegram];
+    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger, Net::Signal];
     /// How many networks still knows. Everything sized by network uses it.
     pub const COUNT: usize = 4;
 
@@ -56,7 +56,7 @@ impl Net {
             Net::WhatsApp => "WhatsApp",
             Net::Instagram => "Instagram",
             Net::Messenger => "Messenger",
-            Net::Telegram => "Telegram",
+            Net::Signal => "Signal",
         }
     }
 
@@ -66,7 +66,7 @@ impl Net {
             Net::WhatsApp => "whatsapp",
             Net::Instagram => "instagram",
             Net::Messenger => "messenger",
-            Net::Telegram => "telegram",
+            Net::Signal => "signal",
         }
     }
 
@@ -80,7 +80,7 @@ impl Net {
             Net::WhatsApp => "wa/",
             Net::Instagram => "ig/",
             Net::Messenger => "fb/",
-            Net::Telegram => "tg/",
+            Net::Signal => "sg/",
         }
     }
 
@@ -90,7 +90,7 @@ impl Net {
             Net::WhatsApp => "",
             Net::Instagram => "ig ",
             Net::Messenger => "fb ",
-            Net::Telegram => "tg ",
+            Net::Signal => "sg ",
         }
     }
 
@@ -100,7 +100,7 @@ impl Net {
             Net::WhatsApp => "wa",
             Net::Instagram => "ig",
             Net::Messenger => "fb",
-            Net::Telegram => "tg",
+            Net::Signal => "sg",
         }
     }
 
@@ -165,8 +165,6 @@ pub enum Note {
     Login(Option<String>),
     /// Messenger is waiting for the secure-storage PIN. The digits are not in this note.
     Pin,
-    /// Telegram is waiting for the two-step verification password, and whether the last one was wrong.
-    Password(bool),
     Linked,
     /// The network has to be linked before anything else.
     Unlinked,
@@ -207,9 +205,6 @@ enum Event {
 
 /// Runs the bridge until it has caught up. Returns how many events were new.
 pub fn run(net: Net, mode: Mode) -> Result<usize> {
-    if net == Net::Telegram && mode == Mode::Link {
-        bail!("Link Telegram in the still window: press w");
-    }
     let dir = folder(net)?;
     let Some(_only) = only_one(&dir)? else {
         bail!("still is already connected in another window; close it first");
@@ -261,14 +256,18 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
                 });
             }
             Note::Code(code) => {
-                println!("\nOn your phone: WhatsApp, Settings, Linked devices, Link a device.\n");
+                let how = match net {
+                    Net::Signal => "Signal, Settings, Linked devices, Link a new device",
+                    _ => "WhatsApp, Settings, Linked devices, Link a device",
+                };
+                println!("\nOn your phone: {how}.\n");
                 // Black on white whatever the terminal theme.
                 code.iter().for_each(|line| println!("\x1b[38;2;0;0;0;48;2;255;255;255m{line}\x1b[0m"));
             }
             _ => {}
         }
     })?;
-    if mode == Mode::Link {
+    if mode == Mode::Link && net != Net::Signal {
         store.mark_all_seen(&format!("!{}", net.prefix()))?;
     }
     if mode == Mode::Unlink && net.forgets_file() {
@@ -381,6 +380,14 @@ pub(crate) fn converse(
     asks: Option<mpsc::Receiver<Ask>>,
     say: &mut dyn FnMut(Note),
 ) -> Result<usize> {
+    // The picture of a link code is a secret. It goes when this connection ends.
+    struct ClearLinkCode;
+    impl Drop for ClearLinkCode {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(std::env::temp_dir().join("still-link-code.png"));
+        }
+    }
+    let _clear_link_code = ClearLinkCode;
     let name = net.name();
     let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = Stop(child.with_context(|| format!("start the {name} bridge"))?);
@@ -463,21 +470,34 @@ pub(crate) fn converse(
         let message: Value = serde_json::from_slice(&line).with_context(|| format!("the {name} bridge sent something unreadable"))?;
         match message["type"].as_str().unwrap_or("") {
             "qr" => {
-                say(Note::Code(qr(message["code"].as_str().context("empty code")?)?));
+                let text = message["code"].as_str().context("empty code")?;
+                // The block letters in a chat are not a code a phone can read. A picture is.
+                if !cfg!(test) {
+                    let path = std::env::temp_dir().join("still-link-code.png");
+                    if save_link_qr(text, &path).is_ok() {
+                        let _ = Command::new("/usr/bin/open").arg(&path).status();
+                        println!("A picture of the code is open.");
+                    }
+                }
+                say(Note::Code(qr(text)?));
             }
             "login" => say(Note::Login(message["agent"].as_str().and_then(crate::login::agent))),
             "pin" => {
                 asking = linking && quiet.is_some();
                 say(Note::Pin);
             }
-            "password" => say(Note::Password(message["wrong"] == true)),
             "linked" => {
                 linking = true;
                 say(Note::Linked);
-                settled = Some(HISTORY_QUIET);
-                say(Note::Text("Linked. Saving your recent chats, which can take several minutes.".to_string()));
-                if net == Net::WhatsApp {
-                    say(Note::Text("Keep WhatsApp open on your phone and leave this running.".to_string()));
+                if net == Net::Signal {
+                    settled = Some(SYNC_QUIET);
+                    say(Note::Text("Linked. Messages that arrive while still is open are saved. Older ones stay on your phone.".to_string()));
+                } else {
+                    settled = Some(HISTORY_QUIET);
+                    say(Note::Text("Linked. Saving your recent chats, which can take several minutes.".to_string()));
+                    if net == Net::WhatsApp {
+                        say(Note::Text("Keep WhatsApp open on your phone and leave this running.".to_string()));
+                    }
                 }
             }
             "history" if message["backup"] == true => {
@@ -527,8 +547,9 @@ pub(crate) fn converse(
             }
             "batch" => {
                 saved += store.import_bridge(&message)?;
-                // History from linking is old, so it is not unread.
-                if linking && complete.is_none_or(|done| done.elapsed() < HISTORY_TAIL) {
+                // History from linking is old, so it is not unread. Signal sends no old history:
+                // a message that arrives while the code is on screen is new, and stays unread.
+                if linking && net != Net::Signal && complete.is_none_or(|done| done.elapsed() < HISTORY_TAIL) {
                     store.mark_all_seen(&format!("!{}", net.prefix()))?;
                 }
                 // Only now may the bridge tell WhatsApp these arrived.
@@ -547,6 +568,33 @@ pub(crate) fn converse(
 fn open_photo(data: &str) -> Result<Photo> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
     Ok(Photo { image: crate::preview::decode_photo(&bytes)?, bytes })
+}
+
+/// A black-and-white picture of a link code, large enough to scan from the screen.
+fn save_link_qr(text: &str, path: &Path) -> Result<()> {
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L)
+        .map_err(|err| anyhow::anyhow!("qr code: {err}"))?;
+    let modules = code.width() as u32;
+    let scale = 16u32;
+    let quiet = 4u32;
+    let side = (modules + quiet * 2) * scale;
+    let mut img = image::RgbImage::from_pixel(side, side, image::Rgb([255, 255, 255]));
+    for y in 0..modules {
+        for x in 0..modules {
+            if code[(x as usize, y as usize)] != qrcode::Color::Dark {
+                continue;
+            }
+            let x0 = (x + quiet) * scale;
+            let y0 = (y + quiet) * scale;
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    img.put_pixel(x0 + dx, y0 + dy, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+    }
+    img.save(path)?;
+    Ok(())
 }
 
 /// Two modules per cell, with a quiet border. It has to be shown black on white.
@@ -596,6 +644,30 @@ mod tests {
         let err = converse(Net::WhatsApp, fake(r#"read k; printf '{"type":"error","text":"bad\\u001b[2J"}\n'"#), "k", Some(Duration::ZERO), &mut store, None, &mut |_| {});
         assert_eq!(err.unwrap_err().to_string(), "bad[2J");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_code_is_a_png() {
+        let path = std::env::temp_dir().join("still-link-code-test.png");
+        save_link_qr("sgnl://linkdevice?uuid=test", &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"), "not a png");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_signal_message_during_link_stays_unread() {
+        let mut store = Store::in_memory().unwrap();
+        let script = r#"read key
+            echo '{"type":"linked"}'
+            echo '{"type":"batch","n":1,"events":[{"event_id":"$sg/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/1","room_id":"!sg/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","sender":"@sg/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","type":"m.room.message","origin_server_ts":1,"content":{"msgtype":"m.text","body":"hi"}}]}'
+            read ack; [ "$ack" = "ack 1" ] || exit 1
+            echo '{"type":"caught_up"}'
+            sleep 30"#;
+        converse(Net::Signal, fake(script), "k", Some(Duration::from_millis(50)), &mut store, None, &mut |_| {}).unwrap();
+        let chats = store.summaries().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].unread, 1, "a message that arrives while linking is new");
     }
 
     #[test]

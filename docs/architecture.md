@@ -8,7 +8,7 @@ still is two kinds of program: one app, and one bridge per network.
  WhatsApp ◄┼─► still-whatsapp  ─┐                      │
  Instagram◄┼─► still-instagram ─┼─ pipe ─► still ─► messages.db
  Messenger◄┼─► still-messenger ─┤   (JSON lines)      │  (SQLCipher)
- Telegram ◄┼─► still-telegram  ─┘                      │
+ Signal   ◄┼─► still-signal    ─┘                      │
            │   each in a sandbox                       │
            └───────────────────────────────────────────┘
 ```
@@ -30,7 +30,7 @@ So all three ways of opening still are the same screen, tested once. Tests can s
 
 - WhatsApp is built on [whatsmeow](https://github.com/tulir/whatsmeow).
 - Instagram and Messenger are built on [mautrix-meta](https://github.com/mautrix/meta).
-- Telegram is built on [gotd](https://github.com/gotd/td).
+- Signal is built on [mautrix-signal](https://github.com/mautrix/signal) and [libsignal](https://github.com/signalapp/libsignal). libsignal is built from source on this Mac. A prebuilt copy is not used.
 - `scripts/nets.sh` lists the bridges that are built and shipped.
 - `bridges/pipe` is the code they share.
 

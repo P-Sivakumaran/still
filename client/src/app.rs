@@ -184,8 +184,6 @@ enum Linking {
     Wait(Net),
     /// The code to scan.
     Code(Net, Vec<String>),
-    /// Something to type for Telegram: its API keys, or the account's password.
-    Typed { net: Net, asks: Typing, text: String, wrong: bool },
     /// The sign-in window is open, or was closed.
     Browser(Net, bool),
     /// The steps for copying a login, and what was wrong with the last try.
@@ -196,24 +194,9 @@ impl Linking {
     fn net(&self) -> Option<Net> {
         match self {
             Linking::Pick => None,
-            Linking::Warn(net) | Linking::Wait(net) | Linking::Browser(net, _) | Linking::Login(net, _) | Linking::Code(net, _) | Linking::Typed { net, .. } => Some(*net),
+            Linking::Warn(net) | Linking::Wait(net) | Linking::Browser(net, _) | Linking::Login(net, _) | Linking::Code(net, _) => Some(*net),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Typing {
-    Keys,
-    Password,
-}
-
-/// A Telegram API ID and hash typed as `12345 0123456789abcdef0123456789abcdef`, as JSON for the bridge.
-fn telegram_keys(text: &str) -> Option<Value> {
-    let mut parts = text.split_whitespace();
-    let (id, hash) = (parts.next()?, parts.next()?);
-    let id: u32 = id.parse().ok().filter(|id| *id > 0)?;
-    let hash = hash.to_ascii_lowercase();
-    (parts.next().is_none() && hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| json!({"api_id": id, "api_hash": hash}))
 }
 
 /// A message being written. It belongs to one chat and goes nowhere else.
@@ -886,10 +869,6 @@ impl App {
                 }
             }
             Note::Code(code) => self.advance_linking(net, Linking::Code(net, code)),
-            Note::Password(wrong) => self.advance_linking(net, Linking::Typed { net, asks: Typing::Password, text: String::new(), wrong }),
-            Note::Login(_) if net == Net::Telegram => {
-                self.advance_linking(net, Linking::Typed { net, asks: Typing::Keys, text: String::new(), wrong: false });
-            }
             Note::Login(agent) => {
                 self.agent = agent;
                 if self.linking.as_ref().is_some_and(|linking| linking.net() == Some(net)) {
@@ -1347,36 +1326,7 @@ impl App {
     }
 
     /// Keys on the screen for linking a network.
-    fn link_key(&mut self, key: Key, mods: Mods) -> Result<()> {
-        if let Some(Linking::Typed { net, asks, text, wrong }) = &mut self.linking
-            && key != Key::Esc
-        {
-            let (net, asks) = (*net, *asks);
-            match key {
-                Key::Char('v') if mods.logo => text.push_str(files::pasted()?.trim()),
-                Key::Char(c) if !mods.logo && !mods.ctrl => text.push(c),
-                Key::Space => text.push(' '),
-                Key::Backspace => drop(text.pop()),
-                Key::Enter => {
-                    // The password leaves the screen as it is sent.
-                    let login = match asks {
-                        Typing::Keys => telegram_keys(text),
-                        Typing::Password => (!text.is_empty()).then(|| json!({"password": std::mem::take(text)})),
-                    };
-                    match login {
-                        Some(login) => {
-                            if let Some(asks) = &self.links[net as usize].asks {
-                                let _ = asks.send(Ask::Login(login));
-                            }
-                            self.linking = Some(Linking::Wait(net));
-                        }
-                        _ => *wrong = true,
-                    }
-                }
-                _ => {}
-            }
-            return Ok(());
-        }
+    fn link_key(&mut self, key: Key, _mods: Mods) -> Result<()> {
         let Some(linking) = &self.linking else { return Ok(()) };
         match (linking, key) {
             (_, Key::Esc) => {
@@ -1538,7 +1488,7 @@ impl App {
         self.chats.sort_by_key(|chat| !self.pinned.contains(&chat.room_id));
         // Faces and names come in batches. The same person stays chosen.
         if let Some(people) = self.people.as_mut() {
-            people.all = self.store.people()?;
+            people.all = known_people(&self.store)?;
             people.shared = None;
             people.refilter();
         }
@@ -2321,9 +2271,7 @@ impl App {
         }
         match self.beginning.take() {
             Some(Beginning::Pick) => {
-                if let Some(Net::Telegram) = if let Key::Char(c) = key { Net::numbered(c) } else { None } {
-                    self.status = "Start new Telegram chats on your phone for now".to_string();
-                } else if let Some(net) = if let Key::Char(c) = key { Net::numbered(c) } else { None }
+                if let Some(net) = if let Key::Char(c) = key { Net::numbered(c) } else { None }
                     && self.links[net as usize].live
                 {
                     self.beginning = Some(Beginning::Who { net, text: String::new() });
@@ -2352,6 +2300,11 @@ impl App {
                         text.pop();
                     }
                     Key::Enter => {
+                        if net == Net::Signal {
+                            self.status = "chats open from the address book".to_string();
+                            self.beginning = Some(Beginning::Who { net, text });
+                            return Ok(());
+                        }
                         if let Some(room) = room_of(net, &text) {
                             if self.chats.iter().any(|chat| chat.room_id == room) {
                                 self.show(room)?;
@@ -2382,7 +2335,7 @@ impl App {
 
     fn open_people(&mut self) -> Result<()> {
         self.rest();
-        let list = self.store.people()?;
+        let list = known_people(&self.store)?;
         let at = self.open.as_ref().and_then(|room| list.iter().position(|person| &person.room_id == room)).unwrap_or(0);
         self.people = Some(People {
             all: list.clone(),
@@ -2489,7 +2442,7 @@ impl App {
     fn join_people(&mut self, room: &str, main: &str) -> Result<()> {
         self.store.join(room, main)?;
         let Some(people) = self.people.as_mut() else { return Ok(()) };
-        people.all = self.store.people()?;
+        people.all = known_people(&self.store)?;
         people.refilter();
         let card = people.list.iter().position(|person| person.everyone().any(|one| one.room_id == main));
         people.at = card.unwrap_or(people.at);
@@ -2514,7 +2467,7 @@ impl App {
                 let text = people.note.take().unwrap_or_default();
                 let Some(room) = people.list.get(people.at).map(|person| person.room_id.clone()) else { return Ok(()) };
                 self.store.set_note(&room, &text)?;
-                people.all = self.store.people()?;
+                people.all = known_people(&self.store)?;
                 people.refilter();
                 self.status = if text.trim().is_empty() { "note removed" } else { "note saved, only on this Mac" }.to_string();
             }
@@ -2549,7 +2502,7 @@ impl App {
                 }
                 Target::Separate(room) => {
                     self.store.separate(&room)?;
-                    people.all = self.store.people()?;
+                    people.all = known_people(&self.store)?;
                     people.refilter();
                     self.status = "separated. they have their own card again".to_string();
                 }
@@ -3446,7 +3399,7 @@ impl App {
     }
 
     fn shows(&self, room: &str) -> bool {
-        self.only.is_none_or(|net| net.owns(room))
+        !retired(room) && self.only.is_none_or(|net| net.owns(room))
     }
 
     fn matches(&self) -> Vec<usize> {
@@ -4560,6 +4513,23 @@ fn played(kind: Kind) -> Option<bool> {
     }
 }
 
+/// A chat from Telegram. Opening the store deletes those rows. This hides any that are still loaded.
+fn retired(room: &str) -> bool {
+    room.get(1..).is_some_and(|id| id.starts_with("tg/"))
+}
+
+/// People on a network still talks to. A Telegram card is left out.
+fn known_people(store: &crate::store::Store) -> Result<Vec<crate::store::Person>> {
+    Ok(store
+        .people()?
+        .into_iter()
+        .filter_map(|mut person| {
+            person.also.retain(|one| !retired(&one.room_id));
+            (!retired(&person.room_id) || !person.also.is_empty()).then_some(person)
+        })
+        .collect())
+}
+
 /// The number WhatsApp gives Meta AI. The bridge files its chat under it.
 const META_AI: &str = "!wa/13135550002@s.whatsapp.net";
 
@@ -4572,8 +4542,7 @@ fn room_of(net: Net, text: &str) -> Option<String> {
         Net::WhatsApp => format!("!wa/{digits}@s.whatsapp.net"),
         Net::Instagram => format!("!ig/{digits}"),
         Net::Messenger => format!("!fb/{digits}"),
-        // Telegram chats are started on the phone for now.
-        Net::Telegram => return None,
+        Net::Signal => return None,
     })
 }
 
@@ -4593,9 +4562,14 @@ fn draw_begin(buf: &mut Buffer, area: Rect, look: &Theme, beginning: &Beginning,
                 Net::WhatsApp => "Phone number, with the country code",
                 Net::Instagram => "Instagram id",
                 Net::Messenger => "Facebook id",
-                Net::Telegram => "Telegram id",
+                Net::Signal => "Chats open from the address book",
             };
-            let mut lines = vec![format!("New {} chat", net.name()), String::new(), ask.to_string(), text.clone(), String::new(), "enter continues     esc goes back".to_string()];
+            let mut lines = vec![format!("New {} chat", net.name()), String::new(), ask.to_string()];
+            if *net == Net::Signal {
+                lines.extend([String::new(), "esc goes back".to_string()]);
+            } else {
+                lines.extend([text.clone(), String::new(), "enter continues     esc goes back".to_string()]);
+            }
             if *net == Net::WhatsApp {
                 lines.push("m opens Meta AI".to_string());
             }
@@ -4630,13 +4604,9 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
                 Net::WhatsApp => ["still becomes a linked device on your account.", "enter shows the code     esc goes back"],
                 Net::Instagram => ["You sign in on Instagram's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Messenger => ["You sign in on Facebook's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
-                Net::Telegram => ["You need an API key of your own from my.telegram.org, then you scan a code.", "enter continues     esc goes back"],
+                Net::Signal => ["still becomes a linked device on your account.", "enter shows the code     esc goes back"],
             };
-            let risk = if *net == Net::Telegram {
-                "Telegram allows apps like still, but it can limit an account that looks automated.".to_string()
-            } else {
-                format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.")
-            };
+            let risk = format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.");
             let mut lines = vec![format!("Link {name}"), String::new(), how[0].to_string(), risk, String::new()];
             if *net == Net::Messenger {
                 lines.extend(login::ENCRYPTED.map(str::to_string));
@@ -4676,52 +4646,13 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
             ]);
             lines
         }
-        Linking::Typed { asks: Typing::Keys, text, wrong, .. } => {
-            let mut lines = vec![
-                "Your Telegram API key".to_string(),
-                String::new(),
-                "1  Open my.telegram.org and log in with your phone number.".to_string(),
-                "2  Open API development tools and create an app. Any name works.".to_string(),
-                "3  Type the api_id, a space, then the api_hash. cmd v pastes.".to_string(),
-                String::new(),
-                format!("> {text}_"),
-            ];
-            if *wrong {
-                lines.push("That is not an api_id and a 32-letter api_hash.".to_string());
-            }
-            lines.extend([
-                String::new(),
-                "The key stays in the encrypted Telegram file on this Mac.".to_string(),
-                "enter continues     esc goes back".to_string(),
-            ]);
-            lines
-        }
-        Linking::Typed { asks: Typing::Password, text, wrong, .. } => {
-            let mut lines = vec![
-                "Telegram password".to_string(),
-                String::new(),
-                "Your account has two-step verification. Type its password.".to_string(),
-                String::new(),
-                format!("> {}_", "•".repeat(text.chars().count())),
-            ];
-            if *wrong {
-                lines.push("That password was wrong, or empty. Try again.".to_string());
-            }
-            lines.extend([
-                String::new(),
-                "It goes only to Telegram, and is not saved.".to_string(),
-                "enter continues     esc goes back".to_string(),
-            ]);
-            lines
-        }
         Linking::Code(net, code) => {
             let (wide, high) = (code.first().map_or(0, |line| line.chars().count()) as u16, code.len() as u16);
             if area.height >= high + 2 && area.width >= wide {
                 let (x, y) = (area.x + (area.width - wide) / 2, area.y + (area.height - high) / 2 + 1);
-                let how = if *net == Net::Telegram {
-                    "Telegram on your phone, Settings, Devices, Link Desktop Device"
-                } else {
-                    "WhatsApp on your phone, Settings, Linked devices, Link a device"
+                let how = match net {
+                    Net::Signal => "Signal on your phone, Settings, Linked devices, Link a new device",
+                    _ => "WhatsApp on your phone, Settings, Linked devices, Link a device",
                 };
                 let room = usize::from(area.width);
                 put(buf, area.x + area.width.saturating_sub(how.len() as u16) / 2, y - 1, how, room, Style::new().fg(look.text));
@@ -5686,55 +5617,6 @@ mod tests {
         app.links[0] = Link { net: Net::WhatsApp, notes: Some(notes), asks: Some(ask), live: true, unlinked: false };
         screen(&mut app, 100, 30);
         (app, asks, note)
-    }
-
-    #[test]
-    fn telegram_links_with_its_own_key_a_code_and_the_password() {
-        assert_eq!(telegram_keys("12345 0123456789ABCDEF0123456789abcdef"), Some(json!({"api_id": 12345, "api_hash": "0123456789abcdef0123456789abcdef"})));
-        for bad in ["", "12345", "0 0123456789abcdef0123456789abcdef", "x 0123456789abcdef0123456789abcdef", "1 0123", "1 0123456789abcdef0123456789abcdef extra"] {
-            assert!(telegram_keys(bad).is_none(), "{bad}");
-        }
-        let (mut app, _wa, _note) = linked();
-        let (ask, asks) = mpsc::channel();
-        let (_tell, notes) = mpsc::channel();
-        app.links[Net::Telegram as usize] = Link { net: Net::Telegram, notes: Some(notes), asks: Some(ask), live: false, unlinked: true };
-        app.linking = Some(Linking::Warn(Net::Telegram));
-        let shown = screen(&mut app, 100, 30);
-        assert!(shown.contains("my.telegram.org") && shown.contains("Telegram allows apps like still"), "{shown}");
-        app.linking = Some(Linking::Wait(Net::Telegram));
-        app.hear(Net::Telegram, Note::Login(None));
-        assert!(app.signing.is_none(), "Telegram opens no sign-in window");
-        letters(&mut app, "12 nothex");
-        press(&mut app, &[Key::Enter]);
-        assert!(screen(&mut app, 100, 30).contains("That is not an api_id"));
-        assert!(asks.try_recv().is_err());
-        app.linking = Some(Linking::Typed { net: Net::Telegram, asks: Typing::Keys, text: String::new(), wrong: false });
-        letters(&mut app, "12345 0123456789abcdef0123456789abcdef");
-        press(&mut app, &[Key::Enter]);
-        assert!(matches!(asks.try_recv(), Ok(Ask::Login(keys)) if keys["api_id"] == 12345));
-        assert!(matches!(app.linking, Some(Linking::Wait(Net::Telegram))));
-        app.hear(Net::Telegram, Note::Code(vec!["█▀█".to_string(); 3]));
-        assert!(screen(&mut app, 100, 30).contains("Telegram on your phone, Settings, Devices"));
-        app.hear(Net::Telegram, Note::Password(false));
-        letters(&mut app, "pw");
-        let shown = screen(&mut app, 100, 30);
-        assert!(shown.contains("> ••_") && !shown.contains("pw"), "the password is never shown: {shown}");
-        if let Ok(path) = std::env::var("STILL_PICTURES") {
-            glyphs::snapshot(&mut app, 100, 30).unwrap().save(format!("{path}/telegram-password.png")).unwrap();
-        }
-        press(&mut app, &[Key::Enter]);
-        assert!(matches!(asks.try_recv(), Ok(Ask::Login(login)) if login["password"] == "pw"));
-        app.hear(Net::Telegram, Note::Password(true));
-        press(&mut app, &[Key::Enter]);
-        assert!(screen(&mut app, 100, 30).contains("That password was wrong"), "an empty password is not sent");
-        assert!(asks.try_recv().is_err());
-        press(&mut app, &[Key::Esc]);
-        assert!(app.linking.is_none() && matches!(asks.try_recv(), Ok(Ask::Stop)), "esc stops the bridge");
-        // New Telegram chats start on the phone.
-        app.linking = None;
-        app.beginning = Some(Beginning::Pick);
-        press(&mut app, &[Key::Char('4')]);
-        assert!(app.status.contains("Telegram chats on your phone"), "{}", app.status);
     }
 
     #[test]
@@ -6899,7 +6781,7 @@ mod tests {
             press(&mut app, &[Key::Down]);
             all += &screen(&mut app, cols, rows);
         }
-        for name in ["hide words in panel", "keep who has seen", "type right away", "unread count", "Messenger", "Telegram", "keep on top", "update still"] {
+        for name in ["hide words in panel", "keep who has seen", "type right away", "unread count", "Messenger", "keep on top", "update still"] {
             assert!(all.contains(name), "{name}");
         }
         // Erasing waits for y. Anything else keeps it.
@@ -6980,6 +6862,18 @@ mod tests {
         let mut heard = false;
         whatsapp::converse(Net::Instagram, bridge, "k", None, &mut Store::in_memory().unwrap(), None, &mut |note| heard |= matches!(note, Note::Unlinked)).unwrap();
         assert!(heard);
+    }
+
+    #[test]
+    fn signal_link_says_it_is_a_linked_device() {
+        let mut app = App::new(Store::in_memory().unwrap()).unwrap();
+        app.linking = Some(Linking::Warn(Net::Signal));
+        let words = screen(&mut app, 100, 40).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Link Signal"), "{words}");
+        assert!(words.contains("still becomes a linked device on your account"), "{words}");
+        app.linking = Some(Linking::Code(Net::Signal, whatsapp::qr(&"x".repeat(240)).unwrap()));
+        let code = screen(&mut app, 100, 40);
+        assert!(code.contains("Link a new device"), "{code}");
     }
 
     #[test]

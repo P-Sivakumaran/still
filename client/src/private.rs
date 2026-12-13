@@ -33,6 +33,8 @@ pub fn open_store() -> Result<Store> {
     let key = key("still.messages", !path.exists())?;
     let store = Store::open_encrypted(&path, &key)?;
     store.forget_expired()?;
+    // Telegram is gone. This drops its chats, contacts, notes, and the ids that pointed at them.
+    store.erase("!tg/", true)?;
     Ok(store)
 }
 

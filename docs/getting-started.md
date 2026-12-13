@@ -35,9 +35,9 @@ Press `w`, or open settings with `,` and choose an account under "accounts". sti
 | WhatsApp | still shows a code. On your phone, open WhatsApp, go to Linked devices, and scan it. still becomes one of your linked devices. |
 | Instagram | still opens Instagram's own sign-in page in a window. Sign in there. still keeps only the session the page gives back, never your password. |
 | Messenger | The same, with Facebook's sign-in page. Encrypted chats may ask for your secure-storage PIN once. You can skip it. |
-| Telegram | First make an API key of your own: log in at [my.telegram.org](https://my.telegram.org), open "API development tools", and create an app with any name. Type its api_id and api_hash into still. Then still shows a code: on your phone, open Telegram, go to Settings, Devices, Link Desktop Device, and scan it. If your account has a password, still asks for it once. |
+| Signal | still shows a code. On your phone, open Signal, go to Settings, Linked devices, and link a new device. still becomes one of your linked devices. Messages that arrive while still is open are saved. Older ones stay on your phone. |
 
-Your history arrives over the first few minutes. Old WhatsApp history comes from your phone, so keep WhatsApp open on it while it does.
+Your history arrives over the first few minutes. Old WhatsApp history comes from your phone, so keep WhatsApp open on it while it does. Signal does not send that older history.
 
 To unlink, open settings, choose the account, and press `enter`. still asks first.
 
@@ -58,6 +58,6 @@ Both rebuild still, replace `~/Applications/Still.app`, and reopen it. Your chat
 2. Quit still with `q`.
 3. Delete `~/Applications/Still.app`.
 4. Delete `~/Library/Application Support/still`. This removes every saved message.
-5. In Keychain Access, delete the items with account `still`: `still.messages`, `still.whatsapp`, `still.instagram`, and `still.messenger`.
+5. In Keychain Access, delete the items with account `still`: `still.messages`, `still.whatsapp`, `still.instagram`, `still.messenger`, and `still.signal`.
 
-On your phone, check that still is gone from WhatsApp's Linked devices.
+On your phone, check that still is gone from WhatsApp's Linked devices and from Signal's Linked devices.
