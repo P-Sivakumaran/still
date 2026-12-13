@@ -4685,8 +4685,6 @@ fn draw_brand(buf: &mut Buffer, area: Rect, look: &Theme) {
             cell.set_symbol("▄").set_fg(color);
         }
     });
-    let line = brand::LINE;
-    put(buf, area.x + (area.width - line.len() as u16) / 2, top + high + 1, line, line.len(), Style::new().fg(look.dim));
 }
 
 /// Draws the edge of a message and returns where its words start. Yours sits on the right, on a panel.
@@ -5263,7 +5261,9 @@ mod tests {
         // Joined forms of seen, lam-alef, and meem, last letter first.
         assert_eq!(visual("سلام"), "\u{fee1}\u{fefc}\u{feb3}");
         let mut none = App::new(Store::in_memory().unwrap()).unwrap();
-        assert!(screen(&mut none, 120, 42).contains(brand::LINE));
+        let empty = screen(&mut none, 120, 42);
+        assert!(!empty.contains("holding still"));
+        assert!(empty.contains("no chats yet"));
         if let Ok(path) = std::env::var("STILL_PICTURES") {
             glyphs::snapshot(&mut none, 120, 42).unwrap().save(format!("{path}/empty.png")).unwrap();
         }

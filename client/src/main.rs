@@ -536,7 +536,7 @@ fn session_db() -> PathBuf {
 }
 
 fn help() -> &'static str {
-    "still: chat, holding still\n\
+    "still\n\
      \n\
      still             your chats, live and read-only\n\
      still --window    the same app in a pixel window\n\

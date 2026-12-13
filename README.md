@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/social.png" alt="still: chat, holding still" width="640"></p>
+<p align="center"><img src="docs/images/social.png" alt="still" width="640"></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-f0c448?style=flat-square&labelColor=100e0a" alt="License: AGPL-3.0-or-later"></a>

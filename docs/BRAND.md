@@ -1,7 +1,5 @@
 # Brand
 
-The line is "chat, holding still".
-
 ![The mark and the name in six themes](images/brand.png)
 
 ## Mark

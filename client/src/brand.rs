@@ -4,8 +4,6 @@ use crate::theme::{Theme, THEMES};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use ratatui::style::Color;
 
-pub const LINE: &str = "chat, holding still";
-
 /// A speech bubble that is also a picture frame, around one pixel of light.
 pub const MARK: [&str; 14] = [
     ".############.",
