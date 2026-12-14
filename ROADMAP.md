@@ -74,7 +74,7 @@ Telegram linked, synced, and showed media, then was taken out. The bridge, the n
 
 ### M8: SimpleX, linking and text. Branch `feat/simplex`
 - [x] Build `simplex-chat` from source. still does not download a prebuilt binary.
-- [ ] `bridges/simplex` starts only that program and talks to its local WebSocket. The sandbox allows that one program and localhost, and nothing else.
+- [x] `bridges/simplex` starts only that program and talks to its local WebSocket. The sandbox allows that one program and localhost, and nothing else.
 - [ ] Linking creates a profile and a one-time invitation. Text in and out.
 - [ ] Definition of done for linking and text.
 

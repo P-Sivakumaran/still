@@ -22,6 +22,10 @@ for net in $NETS; do
       go build -mod=readonly -trimpath -o "$out/still-$net" .
     )
   else
+    if [ "$net" = simplex ]; then
+      "$root/scripts/build-simplex.sh"
+      cp "$root/client/target/simplex/bin/simplex-chat" "$out/simplex-chat"
+    fi
     CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$out/still-$net" .
   fi
   echo "built $out/still-$net"

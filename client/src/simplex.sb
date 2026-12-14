@@ -1,0 +1,22 @@
+; Sandbox for the SimpleX bridge. It may start only itself and the simplex-chat
+; built beside it, and it may use the network only to talk to that program on
+; localhost. simplex-chat is linked to Homebrew OpenSSL, so those libraries
+; are readable. Remote networks stay closed.
+(version 1)
+(deny default)
+(allow process-exec (literal (param "EXE")) (literal (param "CHAT")))
+(allow file-read* (literal (param "EXE")) (literal (param "CHAT")))
+(allow file-read* file-write* (subpath (param "DIR")))
+(allow file-read-metadata)
+(allow file-read*
+  (literal "/") (literal "/dev/null") (literal "/dev/urandom")
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes")
+  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")
+  (literal "/private/etc/services") (literal "/private/etc/localtime") (subpath "/private/var/db/timezone")
+  (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/lib")
+  (subpath "/usr/local/Cellar") (subpath "/usr/local/opt") (subpath "/usr/local/lib"))
+(allow sysctl-read)
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(allow system-socket)

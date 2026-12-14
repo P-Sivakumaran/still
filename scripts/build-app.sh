@@ -14,6 +14,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 iconutil -c icns "$art/still.iconset" -o "$app/Contents/Resources/still.icns"
 cp "$out/still" "$app/Contents/MacOS/"
 for net in $NETS; do cp "$out/still-$net" "$app/Contents/MacOS/"; done
+if [ -f "$out/simplex-chat" ]; then cp "$out/simplex-chat" "$app/Contents/MacOS/"; fi
 short=$(awk -F'"' '/^version = / { print $2; exit }' "$root/client/Cargo.toml")
 build=$(date +%Y%m%d%H%M%S)
 source=$(printf '%s' "$root" | sed 's/&/\&amp;/g; s/</\&lt;/g')
@@ -36,6 +37,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 for net in $NETS; do codesign --force --sign - "$app/Contents/MacOS/still-$net"; done
+if [ -f "$app/Contents/MacOS/simplex-chat" ]; then codesign --force --sign - "$app/Contents/MacOS/simplex-chat"; fi
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 echo "built $app"

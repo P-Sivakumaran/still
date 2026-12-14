@@ -35,7 +35,7 @@ fn wanted(net: Net) -> ([&'static str; 3], &'static [&'static str]) {
         Net::Messenger => (["xs", "c_user", "datr"], &["sb", "fr"]),
         Net::Instagram => (["sessionid", "csrftoken", "ds_user_id"], &["mid", "ig_did", "datr"]),
         // A code, not cookies. An empty name never matches a copied login.
-        Net::WhatsApp | Net::Signal => (["", "", ""], &[]),
+        Net::WhatsApp | Net::Signal | Net::SimpleX => (["", "", ""], &[]),
     }
 }
 

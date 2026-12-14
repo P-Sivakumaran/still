@@ -16,6 +16,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const SANDBOX: &str = include_str!("whatsapp.sb");
+const SIMPLEX: &str = include_str!("simplex.sb");
 /// Silence that means a sync has nothing more.
 const SYNC_QUIET: Duration = Duration::from_secs(5);
 /// A phone can pause for minutes between pieces of history after linking.
@@ -33,12 +34,13 @@ pub enum Net {
     Instagram,
     Messenger,
     Signal,
+    SimpleX,
 }
 
 impl Net {
-    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger, Net::Signal];
+    pub const ALL: [Net; Net::COUNT] = [Net::WhatsApp, Net::Instagram, Net::Messenger, Net::Signal, Net::SimpleX];
     /// How many networks still knows. Everything sized by network uses it.
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 5;
 
     /// The network a number key picks in a list of accounts, counting from 1.
     pub fn numbered(key: char) -> Option<Net> {
@@ -46,9 +48,12 @@ impl Net {
         Net::ALL.get(n.checked_sub(1)?).copied()
     }
 
-    /// The sandbox its bridge runs in. Each needs only its folder and port 443.
+    /// The sandbox its bridge runs in. SimpleX may also start the chat program, on localhost only.
     fn sandbox(self) -> &'static str {
-        SANDBOX
+        match self {
+            Net::SimpleX => SIMPLEX,
+            _ => SANDBOX,
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -57,6 +62,7 @@ impl Net {
             Net::Instagram => "Instagram",
             Net::Messenger => "Messenger",
             Net::Signal => "Signal",
+            Net::SimpleX => "SimpleX",
         }
     }
 
@@ -67,6 +73,7 @@ impl Net {
             Net::Instagram => "instagram",
             Net::Messenger => "messenger",
             Net::Signal => "signal",
+            Net::SimpleX => "simplex",
         }
     }
 
@@ -81,6 +88,7 @@ impl Net {
             Net::Instagram => "ig/",
             Net::Messenger => "fb/",
             Net::Signal => "sg/",
+            Net::SimpleX => "sx/",
         }
     }
 
@@ -91,6 +99,7 @@ impl Net {
             Net::Instagram => "ig ",
             Net::Messenger => "fb ",
             Net::Signal => "sg ",
+            Net::SimpleX => "sx ",
         }
     }
 
@@ -101,6 +110,7 @@ impl Net {
             Net::Instagram => "ig",
             Net::Messenger => "fb",
             Net::Signal => "sg",
+            Net::SimpleX => "sx",
         }
     }
 
@@ -258,6 +268,7 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
             Note::Code(code) => {
                 let how = match net {
                     Net::Signal => "Signal, Settings, Linked devices, Link a new device",
+                    Net::SimpleX => "The other person scans this in SimpleX",
                     _ => "WhatsApp, Settings, Linked devices, Link a device",
                 };
                 println!("\nOn your phone: {how}.\n");
@@ -335,13 +346,15 @@ fn sandboxed(net: Net, mode: Mode, dir: &Path) -> Result<Command> {
     }
     let dir = dir.canonicalize()?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
-    command
-        .args(["-D", &format!("EXE={}", exe.display()), "-D", &format!("DIR={}", dir.display()), "-p", net.sandbox()])
-        .arg(&exe)
-        .arg(mode.as_str())
-        .arg(&dir)
-        .env_clear()
-        .current_dir("/");
+    command.args(["-D", &format!("EXE={}", exe.display()), "-D", &format!("DIR={}", dir.display())]);
+    if net == Net::SimpleX {
+        let chat = exe.with_file_name("simplex-chat");
+        if !chat.exists() {
+            bail!("{} is missing; run scripts/build-bridge.sh", chat.display());
+        }
+        command.args(["-D", &format!("CHAT={}", chat.display())]);
+    }
+    command.arg("-p").arg(net.sandbox()).arg(&exe).arg(mode.as_str()).arg(&dir).env_clear().current_dir("/");
     Ok(command)
 }
 
@@ -729,6 +742,87 @@ mod tests {
         assert!(!run("/usr/bin/env", &["/bin/ls"]), "another program started");
         assert!(!run("/usr/bin/nc", &["-z", "-w", "1", "127.0.0.1", &port]), "a port other than 443 was reachable");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_simplex_sandbox_allows_only_that_program_and_localhost() {
+        let dir = private::scratch("simplex-sandbox").canonicalize().unwrap();
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _clean = Clean(dir.clone());
+        let inside = dir.join("in");
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(dir.join("secret"), "x").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let run = |exe: &str, chat: &str, program: &str, args: &[&str]| {
+            Command::new("/usr/bin/sandbox-exec")
+                .args(["-D", &format!("EXE={exe}"), "-D", &format!("CHAT={chat}"), "-D", &format!("DIR={}", inside.display()), "-p", SIMPLEX, program])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(run("/usr/bin/nc", "/bin/echo", "/usr/bin/nc", &["-z", "-w", "1", "127.0.0.1", &port]), "localhost must be reachable");
+        drop(listener);
+        assert!(run("/bin/echo", "/bin/echo", "/bin/echo", &["ok"]), "the chat program must be allowed to start");
+        assert!(!run("/bin/echo", "/bin/echo", "/bin/ls", &[]), "another program started");
+        assert!(!run("/usr/bin/nc", "/bin/echo", "/usr/bin/nc", &["-z", "-w", "1", "1.1.1.1", "443"]), "a remote port was reachable");
+        assert!(!run("/bin/cat", "/bin/echo", "/bin/cat", &[dir.join("secret").to_str().unwrap()]), "another file was readable");
+
+        let chat = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/simplex/bin/simplex-chat");
+        assert!(chat.exists(), "run scripts/build-simplex.sh");
+        let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sport = listen.local_addr().unwrap().port().to_string();
+        drop(listen);
+        let err_path = inside.join("err");
+        let err_file = File::create(&err_path).unwrap();
+        let chat_s = chat.display().to_string();
+        let db = inside.join("chat");
+        let mut child = Command::new("/usr/bin/sandbox-exec")
+            .args(["-D", &format!("EXE={chat_s}"), "-D", &format!("CHAT={chat_s}"), "-D", &format!("DIR={}", inside.display()), "-p", SIMPLEX])
+            .arg(&chat)
+            .args([
+                "--database",
+                db.to_str().unwrap(),
+                "--chat-server-port",
+                &sport,
+                "--mute",
+                "--yes-migrate",
+                "--disable-backup",
+                "--temp-folder",
+                inside.to_str().unwrap(),
+                "--files-folder",
+                inside.to_str().unwrap(),
+                "--user-display-name",
+                "still",
+            ])
+            .env_clear()
+            .env("HOME", &inside)
+            .env("TMPDIR", &inside)
+            .current_dir(&inside)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(err_file))
+            .spawn()
+            .unwrap();
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
+        let up = (0..90).any(|_| {
+            std::thread::sleep(Duration::from_millis(500));
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        if !up {
+            let logged = std::fs::read_to_string(&err_path).unwrap_or_default();
+            let tail = logged.chars().rev().take(800).collect::<String>().chars().rev().collect::<String>();
+            panic!("simplex-chat did not listen on localhost inside the sandbox\n{tail}");
+        }
     }
 
     #[test]

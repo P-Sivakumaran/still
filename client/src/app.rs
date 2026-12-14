@@ -2300,8 +2300,8 @@ impl App {
                         text.pop();
                     }
                     Key::Enter => {
-                        if net == Net::Signal {
-                            self.status = "chats open from the address book".to_string();
+                        if net == Net::Signal || net == Net::SimpleX {
+                            self.status = if net == Net::SimpleX { "chats open from an invitation" } else { "chats open from the address book" }.to_string();
                             self.beginning = Some(Beginning::Who { net, text });
                             return Ok(());
                         }
@@ -4542,7 +4542,7 @@ fn room_of(net: Net, text: &str) -> Option<String> {
         Net::WhatsApp => format!("!wa/{digits}@s.whatsapp.net"),
         Net::Instagram => format!("!ig/{digits}"),
         Net::Messenger => format!("!fb/{digits}"),
-        Net::Signal => return None,
+        Net::Signal | Net::SimpleX => return None,
     })
 }
 
@@ -4563,9 +4563,10 @@ fn draw_begin(buf: &mut Buffer, area: Rect, look: &Theme, beginning: &Beginning,
                 Net::Instagram => "Instagram id",
                 Net::Messenger => "Facebook id",
                 Net::Signal => "Chats open from the address book",
+                Net::SimpleX => "Chats open from an invitation",
             };
             let mut lines = vec![format!("New {} chat", net.name()), String::new(), ask.to_string()];
-            if *net == Net::Signal {
+            if *net == Net::Signal || *net == Net::SimpleX {
                 lines.extend([String::new(), "esc goes back".to_string()]);
             } else {
                 lines.extend([text.clone(), String::new(), "enter continues     esc goes back".to_string()]);
@@ -4605,6 +4606,7 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
                 Net::Instagram => ["You sign in on Instagram's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Messenger => ["You sign in on Facebook's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Signal => ["still becomes a linked device on your account.", "enter shows the code     esc goes back"],
+                Net::SimpleX => ["still creates a profile on this Mac. an invitation links one person.", "enter shows the invitation     esc goes back"],
             };
             let risk = format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.");
             let mut lines = vec![format!("Link {name}"), String::new(), how[0].to_string(), risk, String::new()];
@@ -4652,6 +4654,7 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
                 let (x, y) = (area.x + (area.width - wide) / 2, area.y + (area.height - high) / 2 + 1);
                 let how = match net {
                     Net::Signal => "Signal on your phone, Settings, Linked devices, Link a new device",
+                    Net::SimpleX => "The other person scans this in SimpleX",
                     _ => "WhatsApp on your phone, Settings, Linked devices, Link a device",
                 };
                 let room = usize::from(area.width);

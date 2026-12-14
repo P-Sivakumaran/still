@@ -469,11 +469,13 @@ impl App {
             Row::Erase(Net::WhatsApp) => "Delete the saved WhatsApp messages from this Mac? Your phone keeps its own. Linking again brings back only some.",
             Row::Erase(Net::Instagram) => "Delete the saved Instagram messages from this Mac? Your account keeps its own. Linking again brings back only some.",
             Row::Erase(Net::Messenger) => "Delete the saved Messenger messages from this Mac? Your account keeps its own. Linking again brings back only some.",
+            Row::Erase(Net::SimpleX) => "Delete the saved SimpleX messages from this Mac? The other person keeps theirs.",
             Row::EraseChat => "Delete this chat from this Mac? There is no undo. Your phone and the other person keep theirs.",
             Row::Seen => "This erases who has seen your messages, and when.",
             Row::Tell => "Opening a WhatsApp chat here will clear it on your phone. People will also see blue ticks, unless read receipts are off in WhatsApp's own privacy settings.",
             Row::Update => "still will restart. Unsent messages will be lost.",
             Row::Account(Net::WhatsApp) => "This logs still out of WhatsApp. Linking again needs your phone. Saved messages stay on this Mac.",
+            Row::Account(Net::SimpleX) => "This deletes the SimpleX profile on this Mac. Saved messages stay.",
             Row::Account(_) => "This deletes the login here, but Meta keeps it open until you log it out: Settings, Accounts Center, Password and security, Where you're logged in. Saved messages stay.",
             _ => "",
         }

@@ -347,7 +347,7 @@ mod mac {
         let (site, start) = match net {
             Net::Messenger => ("facebook.com", "https://www.facebook.com/login"),
             Net::Instagram => ("instagram.com", "https://www.instagram.com/accounts/login/"),
-            Net::WhatsApp | Net::Signal => return Err(anyhow::anyhow!("this network does not sign in in a browser")),
+            Net::WhatsApp | Net::Signal | Net::SimpleX => return Err(anyhow::anyhow!("this network does not sign in in a browser")),
         };
         let app = NSApplication::sharedApplication(main);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
