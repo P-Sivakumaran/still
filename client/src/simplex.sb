@@ -1,7 +1,8 @@
 ; Sandbox for the SimpleX bridge. It may start only itself and the simplex-chat
-; built beside it, and it may use the network only to talk to that program on
-; localhost. simplex-chat is linked to Homebrew OpenSSL, so those libraries
-; are readable. Remote networks stay closed.
+; built beside it. simplex-chat is linked to Homebrew OpenSSL, so those
+; libraries are readable. An invitation is created on SimpleX's servers, which
+; answer on 443. Every other remote port stays closed. trustd checks the
+; certificate, and mDNSResponder resolves the server name.
 (version 1)
 (deny default)
 (allow process-exec (literal (param "EXE")) (literal (param "CHAT")))
@@ -16,7 +17,11 @@
   (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/lib")
   (subpath "/usr/local/Cellar") (subpath "/usr/local/opt") (subpath "/usr/local/lib"))
 (allow sysctl-read)
+(allow mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
 (allow network-bind (local ip "localhost:*"))
 (allow network-inbound (local ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound
+  (literal "/private/var/run/mDNSResponder")
+  (remote tcp "*:443")
+  (remote ip "localhost:*"))
 (allow system-socket)

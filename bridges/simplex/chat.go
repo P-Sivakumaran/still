@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,23 +13,56 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Talk starts simplex-chat and checks that one command comes back on its localhost socket.
+// Talk starts simplex-chat and checks that /user comes back on its localhost socket.
 // The server does not listen until a profile exists, or it waits on stdin for a name.
 func Talk(bin, dir string) (string, error) {
+	chat, err := openChat(bin, dir)
+	if err != nil {
+		return "", err
+	}
+	defer chat.Close()
+	raw, err := chat.ask("/user")
+	if err != nil {
+		return "", err
+	}
+	if respType(raw) == "" {
+		return "", errors.New("simplex-chat did not answer")
+	}
+	return respType(raw), nil
+}
+
+type live struct {
+	cmd    *exec.Cmd
+	exited chan struct{}
+	log    *os.File
+	conn   net.Conn
+	br     *bufio.Reader
+	mu     sync.Mutex
+	write  sync.Mutex
+	n      int
+	wait   map[string]chan []byte
+	events chan []byte
+	stop   sync.Once
+}
+
+func openChat(bin, dir string) (*live, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
 	port, err := freePort()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	logPath := filepath.Join(dir, "chat.log")
-	logFile, err := os.Create(logPath)
+	logFile, err := os.Create(filepath.Join(dir, "chat.log"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer logFile.Close()
 	cmd := exec.Command(bin, chatArgs(dir, port)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir}
@@ -37,38 +71,147 @@ func Talk(bin, dir string) (string, error) {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err = cmd.Start(); err != nil {
-		return "", err
+		logFile.Close()
+		return nil, err
 	}
 	if stdin != nil {
 		stdin.Close()
 	}
-	exited := make(chan struct{})
+	chat := &live{
+		cmd:    cmd,
+		exited: make(chan struct{}),
+		log:    logFile,
+		wait:   map[string]chan []byte{},
+		events: make(chan []byte, 256),
+	}
 	go func() {
 		_ = cmd.Wait()
-		close(exited)
-	}()
-	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-exited
+		close(chat.exited)
 	}()
 	deadline := time.Now().Add(45 * time.Second)
 	var last error
 	for time.Now().Before(deadline) {
 		select {
-		case <-exited:
-			return "", fmt.Errorf("simplex-chat stopped before it answered")
+		case <-chat.exited:
+			chat.Close()
+			return nil, errors.New("simplex-chat stopped before it answered")
 		default:
 		}
-		typ, err := command(port, "1", "/user")
+		conn, br, err := dialWS(port)
 		if err == nil {
-			return typ, nil
+			chat.conn = conn
+			chat.br = br
+			go chat.read()
+			return chat, nil
 		}
 		last = err
 		time.Sleep(200 * time.Millisecond)
 	}
-	return "", fmt.Errorf("simplex-chat did not answer: %v", last)
+	chat.Close()
+	return nil, fmt.Errorf("simplex-chat did not answer: %v", last)
+}
+
+func (c *live) Close() {
+	if c == nil {
+		return
+	}
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+	}
+	if c.exited != nil {
+		<-c.exited
+	}
+	if c.log != nil {
+		_ = c.log.Close()
+		c.log = nil
+	}
+	c.finish()
+}
+
+func (c *live) finish() {
+	c.stop.Do(func() {
+		if c.events != nil {
+			close(c.events)
+		}
+	})
+}
+
+func (c *live) ask(cmd string) ([]byte, error) {
+	c.mu.Lock()
+	c.n++
+	id := strconv.Itoa(c.n)
+	ch := make(chan []byte, 1)
+	c.wait[id] = ch
+	c.mu.Unlock()
+	body, err := json.Marshal(map[string]string{"corrId": id, "cmd": cmd})
+	if err != nil {
+		return nil, err
+	}
+	c.write.Lock()
+	err = writeFrame(c.conn, body, true)
+	c.write.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case raw := <-ch:
+		return raw, nil
+	case <-c.exited:
+		return nil, errors.New("simplex-chat stopped")
+	case <-time.After(90 * time.Second):
+		c.mu.Lock()
+		delete(c.wait, id)
+		c.mu.Unlock()
+		return nil, errors.New("simplex-chat did not answer")
+	}
+}
+
+func (c *live) read() {
+	defer c.finish()
+	for {
+		payload, err := readFrame(c.br)
+		if err != nil {
+			return
+		}
+		var msg struct {
+			Corr json.RawMessage `json:"corrId"`
+			Resp json.RawMessage `json:"resp"`
+		}
+		if json.Unmarshal(payload, &msg) != nil || len(msg.Resp) == 0 {
+			continue
+		}
+		id := corrString(msg.Corr)
+		c.mu.Lock()
+		ch := c.wait[id]
+		if ch != nil {
+			delete(c.wait, id)
+		}
+		c.mu.Unlock()
+		if ch != nil {
+			ch <- append([]byte(nil), msg.Resp...)
+			continue
+		}
+		// shortcut: more than 256 events queued while a batch is saving stalls the next send.
+		select {
+		case c.events <- append([]byte(nil), msg.Resp...):
+		case <-c.exited:
+			return
+		}
+	}
+}
+
+func corrString(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return ""
 }
 
 func chatArgs(dir, port string) []string {
@@ -103,37 +246,12 @@ func empty() *os.File {
 }
 
 func command(port, corr, cmd string) (string, error) {
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 2*time.Second)
+	conn, br, err := dialWS(port)
 	if err != nil {
 		return "", err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
-	key := make([]byte, 16)
-	if _, err = rand.Read(key); err != nil {
-		return "", err
-	}
-	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", port, base64.StdEncoding.EncodeToString(key))
-	if _, err = conn.Write([]byte(req)); err != nil {
-		return "", err
-	}
-	br := bufio.NewReader(conn)
-	status, err := br.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
-	if !strings.Contains(status, " 101 ") {
-		return "", fmt.Errorf("websocket: %s", strings.TrimSpace(status))
-	}
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return "", err
-		}
-		if line == "\r\n" {
-			break
-		}
-	}
 	body, err := json.Marshal(map[string]string{"corrId": corr, "cmd": cmd})
 	if err != nil {
 		return "", err
@@ -159,8 +277,51 @@ func command(port, corr, cmd string) (string, error) {
 	}
 }
 
+func dialWS(port string) (net.Conn, *bufio.Reader, error) {
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 2*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	fail := func(err error) (net.Conn, *bufio.Reader, error) {
+		conn.Close()
+		return nil, nil, err
+	}
+	if err = conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		return fail(err)
+	}
+	key := make([]byte, 16)
+	if _, err = rand.Read(key); err != nil {
+		return fail(err)
+	}
+	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", port, base64.StdEncoding.EncodeToString(key))
+	if _, err = conn.Write([]byte(req)); err != nil {
+		return fail(err)
+	}
+	br := bufio.NewReader(conn)
+	status, err := br.ReadString('\n')
+	if err != nil {
+		return fail(err)
+	}
+	if !strings.Contains(status, " 101 ") {
+		return fail(fmt.Errorf("websocket: %s", strings.TrimSpace(status)))
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return fail(err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	if err = conn.SetDeadline(time.Time{}); err != nil {
+		return fail(err)
+	}
+	return conn, br, nil
+}
+
 func writeFrame(w io.Writer, payload []byte, mask bool) error {
-	if len(payload) > 65535 {
+	if len(payload) > 1<<20 {
 		return errors.New("frame too big")
 	}
 	header := []byte{0x81}
@@ -176,8 +337,13 @@ func writeFrame(w io.Writer, payload []byte, mask bool) error {
 	}
 	if n < 126 {
 		header = append(header, byte(n)|bit)
-	} else {
+	} else if n <= 65535 {
 		header = append(header, 126|bit, byte(n>>8), byte(n))
+	} else {
+		var ext [8]byte
+		binary.BigEndian.PutUint64(ext[:], uint64(n))
+		header = append(header, 127|bit)
+		header = append(header, ext[:]...)
 	}
 	out := append([]byte{}, header...)
 	if mask {
@@ -212,7 +378,15 @@ func readFrame(r *bufio.Reader) ([]byte, error) {
 		}
 		ln = int(ext[0])<<8 | int(ext[1])
 	} else if ln == 127 {
-		return nil, errors.New("frame too big")
+		ext := make([]byte, 8)
+		if _, err = io.ReadFull(r, ext); err != nil {
+			return nil, err
+		}
+		n := binary.BigEndian.Uint64(ext)
+		if n > 1<<20 {
+			return nil, errors.New("frame too big")
+		}
+		ln = int(n)
 	}
 	if ln > 1<<20 {
 		return nil, errors.New("frame too big")

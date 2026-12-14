@@ -48,7 +48,7 @@ impl Net {
         Net::ALL.get(n.checked_sub(1)?).copied()
     }
 
-    /// The sandbox its bridge runs in. SimpleX may also start the chat program, on localhost only.
+    /// The sandbox its bridge runs in. SimpleX may also start the chat program, on localhost, and that program may connect out on port 443.
     fn sandbox(self) -> &'static str {
         match self {
             Net::SimpleX => SIMPLEX,
@@ -278,7 +278,7 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
             _ => {}
         }
     })?;
-    if mode == Mode::Link && net != Net::Signal {
+    if mode == Mode::Link && net != Net::Signal && net != Net::SimpleX {
         store.mark_all_seen(&format!("!{}", net.prefix()))?;
     }
     if mode == Mode::Unlink && net.forgets_file() {
@@ -502,7 +502,10 @@ pub(crate) fn converse(
             "linked" => {
                 linking = true;
                 say(Note::Linked);
-                if net == Net::Signal {
+                if net == Net::SimpleX {
+                    settled = Some(SYNC_QUIET);
+                    say(Note::Text("Linked. Messages that arrive while still is open are saved. No read receipts.".to_string()));
+                } else if net == Net::Signal {
                     settled = Some(SYNC_QUIET);
                     say(Note::Text("Linked. Messages that arrive while still is open are saved. Older ones stay on your phone.".to_string()));
                 } else {
@@ -562,7 +565,7 @@ pub(crate) fn converse(
                 saved += store.import_bridge(&message)?;
                 // History from linking is old, so it is not unread. Signal sends no old history:
                 // a message that arrives while the code is on screen is new, and stays unread.
-                if linking && net != Net::Signal && complete.is_none_or(|done| done.elapsed() < HISTORY_TAIL) {
+                if linking && net != Net::Signal && net != Net::SimpleX && complete.is_none_or(|done| done.elapsed() < HISTORY_TAIL) {
                     store.mark_all_seen(&format!("!{}", net.prefix()))?;
                 }
                 // Only now may the bridge tell WhatsApp these arrived.
@@ -746,7 +749,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_simplex_sandbox_allows_only_that_program_and_localhost() {
+    fn the_simplex_sandbox_allows_that_program_localhost_and_port_443() {
         let dir = private::scratch("simplex-sandbox").canonicalize().unwrap();
         struct Clean(PathBuf);
         impl Drop for Clean {
@@ -773,7 +776,21 @@ mod tests {
         drop(listener);
         assert!(run("/bin/echo", "/bin/echo", "/bin/echo", &["ok"]), "the chat program must be allowed to start");
         assert!(!run("/bin/echo", "/bin/echo", "/bin/ls", &[]), "another program started");
-        assert!(!run("/usr/bin/nc", "/bin/echo", "/usr/bin/nc", &["-z", "-w", "1", "1.1.1.1", "443"]), "a remote port was reachable");
+        let remote = |port: &str| {
+            Command::new("/usr/bin/sandbox-exec")
+                .args(["-D", "EXE=/usr/bin/nc", "-D", "CHAT=/bin/echo", "-D", &format!("DIR={}", inside.display()), "-p", SIMPLEX, "/usr/bin/nc", "-z", "-v", "-w", "2", "1.1.1.1", port])
+                .output()
+                .unwrap()
+        };
+        let allowed = remote("443");
+        assert!(allowed.status.success(), "port 443 must be reachable: {}", String::from_utf8_lossy(&allowed.stderr));
+        let denied = remote("80");
+        let denied_out = format!("{}{}", String::from_utf8_lossy(&denied.stdout), String::from_utf8_lossy(&denied.stderr));
+        assert!(
+            !denied.status.success() && denied_out.contains("Operation not permitted"),
+            "a remote port other than 443 was reachable: status {} {denied_out:?}",
+            denied.status
+        );
         assert!(!run("/bin/cat", "/bin/echo", "/bin/cat", &[dir.join("secret").to_str().unwrap()]), "another file was readable");
 
         let chat = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/simplex/bin/simplex-chat");
