@@ -22,7 +22,7 @@ mkdir -p "$folder"
 for name in still still-app $(for net in $NETS; do echo "still-$net"; done) simplex-chat; do
   cp "$out/$name.exe" "$folder/"
 done
-cp "$root/scripts/install.ps1" "$root/LICENSE" "$folder/"
+cp "$out/libcrypto-3-x64.dll" "$root/scripts/install.ps1" "$root/LICENSE" "$folder/"
 powershell -NoProfile -Command "Compress-Archive '$(cygpath -w "$folder")\\*' '$(cygpath -w "$folder.zip")'"
 # Installed from here, "update still" builds this checkout again. Installed from the zip, it downloads.
 cygpath -w "$root" > "$folder/source.txt"

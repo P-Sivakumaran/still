@@ -103,9 +103,11 @@ Everything above holds there too, except for this.
 
 - **A bridge can connect out on every port, not only 443.** Windows lets only an administrator narrow that.
 - A bridge can use its own folder, look up names, and connect out. It can't read your other files, read another network's folder, start programs, or reach other programs on the PC. It can't see the screen or the clipboard.
-- SimpleX's bridge and its program share a sandbox, so they can reach each other. No other program on the PC can reach that port. These two are not kept from the screen, because SimpleX's program doesn't start without Windows' screen functions.
+- SimpleX's bridge and its program share a sandbox, so they can reach each other. No other program on the PC can reach that port. That sandbox is a little wider: Windows can limit it to one more program at a time, but not say which one, and the two are not kept from the screen, because SimpleX's program doesn't start without Windows' screen functions.
 - ffmpeg and the program that draws PDFs have no network and none of your files. The program that draws maps has the network, and none of your files. On a Mac, that last one is not sandboxed.
-- If the sandbox can't be made, the bridge doesn't start. The Windows tests on GitHub check each of these.
+- If the sandbox can't be made, the bridge doesn't start.
+
+Tests on GitHub's Windows machine try what a program in each sandbox may not do, on every push.
 
 **The window stays out of screenshots.** Windows Recall takes pictures of the screen by itself, so still asks Windows to leave its window out of all of them, and out of shared screens. "allow screenshots" in settings turns that off. The sign-in window is always left out.
 
@@ -113,9 +115,9 @@ Everything above holds there too, except for this.
 
 **Files you save are marked as downloaded,** as a browser does, so Windows checks a program before it runs. A file that would act just by being in the folder, such as a shortcut, gets `.download` at the end of its name.
 
-**Clipboard history can keep a login you copy.** If it is on (Windows key and V), clear it after copying a login from your browser. Signing in in still's own window leaves nothing there.
+**Clipboard history can keep a login you copy.** If it is on (Windows key and V), clear it after copying a login from your browser. The sign-in window that still opens leaves nothing there.
 
-**The download isn't signed yet,** so Windows warns before it runs. GitHub builds it from this repository. Check that with `gh attestation verify still-windows-x64.zip --repo P-Sivakumaran/still`. "update still" gets the newest release from GitHub and compares it with the checksum beside it. That finds a damaged download, and not a release that somebody tampered with.
+**The download isn't signed yet,** so Windows warns before it runs. GitHub builds it from this repository. For a release, check that with `gh attestation verify still-windows-x64.zip --repo P-Sivakumaran/still`. "update still" gets the newest release from GitHub and compares it with the checksum beside it. That finds a damaged download, and not a release that somebody tampered with.
 
 ## If you lose your computer
 
