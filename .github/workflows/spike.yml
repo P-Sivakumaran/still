@@ -4,23 +4,6 @@ on: push
 permissions:
   contents: read
 jobs:
-  app:
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults: { run: { shell: bash } }
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      - name: sqlcipher
-        run: |
-          export PATH="/c/Strawberry/perl/bin:$PATH"
-          sed -i 's/^\[dev-dependencies\]/[target."cfg(windows)".dependencies]\nrusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }\n\n[dev-dependencies]/' client/Cargo.toml
-          sed -i 's/#\[cfg(target_os = "macos")\]/#[cfg(any(target_os = "macos", windows))]/' client/src/store.rs
-          cargo test --manifest-path client/Cargo.toml --lib store:: 2>&1 | tail -60
-      - name: picture
-        if: always()
-        run: |
-          cargo run --manifest-path client/Cargo.toml -- --demo --theme amber --picture demo.png
-          echo PICTURE; base64 -w 200 demo.png; echo PICTURE-END
   bridges:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -30,7 +13,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with: { go-version-file: bridges/signal/go.mod, cache: false }
       - run: |
-          sed -i 's|Path: path, RawQuery|Path: "/" + strings.TrimPrefix(strings.ReplaceAll(path, "\\\\", "/"), "/"), RawQuery|' bridges/pipe/pipe.go
+          sed -i 's|Path: path, RawQuery|Opaque: (\&url.URL{Path: strings.ReplaceAll(path, "\\", "/")}).EscapedPath(), RawQuery|' bridges/pipe/pipe.go
           grep -n 'Scheme: "file"' bridges/pipe/pipe.go
           for net in pipe whatsapp instagram messenger simplex; do
               if (cd bridges/$net && CGO_ENABLED=0 go test -skip TestLive ./... >out.txt 2>&1); then echo "RESULT $net ok"; else echo "RESULT $net FAILED"; tail -40 bridges/$net/out.txt; fi
