@@ -282,7 +282,7 @@ fn number(unread: i64) -> image::RgbaImage {
 
 /// The helper that draws maps. It needs the network, and nothing else.
 pub fn map_helper(exe: &Path) -> Result<Command> {
-    caged(&super::Cage { name: "map", program: exe, partner: None, folder: None, online: true }, &["--helper".into(), "map".into()])
+    caged(&super::Cage { name: "map", program: exe, partner: None, folder: None, online: true, blind: false }, &["--helper".into(), "map".into()])
 }
 
 /// A file with these bytes that deletes itself when the last program using it ends, even after a crash.

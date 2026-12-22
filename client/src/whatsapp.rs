@@ -332,7 +332,7 @@ fn sandboxed(net: Net, mode: Mode, dir: &Path) -> Result<Command> {
     let program = os::beside(&format!("still-{}", net.slug()))?;
     let partner = if net == Net::SimpleX { Some(os::beside("simplex-chat")?) } else { None };
     let dir = os::plain(dir.canonicalize()?);
-    let cage = os::Cage { name: net.slug(), program: &program, partner: partner.as_deref(), folder: Some(&dir), online: true };
+    let cage = os::Cage { name: net.slug(), program: &program, partner: partner.as_deref(), folder: Some(&dir), online: true, blind: partner.is_none() };
     os::caged(&cage, &[mode.as_str().into(), dir.as_os_str().to_owned()])
 }
 
@@ -792,7 +792,7 @@ mod tests {
             "still",
         ]
         .map(Into::into);
-        let cage = os::Cage { name: "test-simplex", program: &chat, partner: Some(&chat), folder: Some(&inside), online: true };
+        let cage = os::Cage { name: "test-simplex", program: &chat, partner: Some(&chat), folder: Some(&inside), online: true, blind: false };
         let mut child = os::caged(&cage, &args)
             .unwrap()
             .env("HOME", &inside)

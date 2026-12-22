@@ -48,6 +48,11 @@ fn run() -> Result<ExitCode> {
     {
         return Ok(if still_chat::helper::serve(what).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
+    #[cfg(target_os = "windows")]
+    if env::args().nth(1).is_some_and(|flag| flag == "--remove-sandboxes") {
+        os::jail::remove_all();
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = Args::parse()?;
     if let Some(dir) = &args.brand {
         fs::create_dir_all(dir.join("still.iconset"))?;

@@ -25,13 +25,8 @@ const SETTLED: Duration = Duration::from_millis(400);
 
 /// The keys held down, by what they do. On Windows, Control does what Command does on a Mac.
 fn held(state: ModifiersState) -> Mods {
-    let mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
-    if !cfg!(target_os = "windows") {
-        return mods;
-    }
-    // The right Alt key of many keyboards arrives as both, and types letters such as @.
-    let letters = mods.ctrl && mods.alt;
-    Mods { ctrl: false, alt: mods.alt && !letters, logo: mods.ctrl && !letters, shift: mods.shift }
+    let mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() }.without_alt_gr();
+    if cfg!(target_os = "windows") { Mods { ctrl: false, logo: mods.ctrl, ..mods } } else { mods }
 }
 
 /// How many of a screen's pixels one point is. Every place and size here is in points.

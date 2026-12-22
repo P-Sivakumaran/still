@@ -54,6 +54,18 @@ if ($part -eq 'sign') {
   }
   exit 0
 }
+if ($part -eq 'terminal') {
+  $t = Start-Process "$exe\still.exe" -ArgumentList '--demo' -PassThru
+  Start-Sleep 5; Shot 'terminal'
+  Keys '{ENTER}'; Keys '{ENTER}'
+  Set-Clipboard "first line`r`nsecond line`r`nthird"
+  Keys '^v'; Start-Sleep 1
+  Shot 'pasted'
+  Keys '{ENTER}'; Shot 'pasted2'
+  Write-Output "terminal running: $(!$t.HasExited)"
+  Stop-Process $t -ErrorAction SilentlyContinue
+  exit 0
+}
 $app = Start-Process "$exe\still-app.exe" -ArgumentList '--demo', '--window' -PassThru
 Start-Sleep 4
 Windows-Of $app.Id | Where-Object Shown | Format-Table -AutoSize | Out-String -Width 200

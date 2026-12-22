@@ -31,6 +31,13 @@ pub struct Mods {
     pub shift: bool,
 }
 
+impl Mods {
+    /// The right Alt key of many keyboards arrives on Windows as Control and Alt, and types letters such as @.
+    pub fn without_alt_gr(self) -> Self {
+        if cfg!(target_os = "windows") && self.ctrl && self.alt { Self { ctrl: false, alt: false, ..self } } else { self }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     Lines(i32),

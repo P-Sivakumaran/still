@@ -139,7 +139,7 @@ pub fn page(pdf: &[u8], number: usize) -> Result<(RgbImage, usize)> {
 }
 
 pub fn page_by(exe: &Path, pdf: &[u8], number: usize) -> Result<(RgbImage, usize)> {
-    let cage = os::Cage { name: "page", program: exe, partner: None, folder: None, online: false };
+    let cage = os::Cage { name: "page", program: exe, partner: None, folder: None, online: false, blind: false };
     let mut child = os::caged(&cage, &["--helper".into(), format!("page{number}").into()])?;
     let mut child = Stop(child.stdin(os::nameless("still-page", pdf)?).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
     let mut output = BufReader::new(child.0.stdout.take().context("helper output")?.take(MOST_PAGE));
