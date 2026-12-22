@@ -27,19 +27,21 @@ menu=$(cygpath -u "$(ps -Command "[Environment]::GetFolderPath('Programs')" | tr
 # A code is what a phone would scan. Nobody scans these, and they end by themselves.
 for net in $NETS; do
   case $net in instagram | messenger) says="Sign in to the window" ;; *) says="48;2;255;255;255m" ;; esac
-  timeout 120 "$programs/still.exe" "--$net" link < /dev/null > "$work/$net.txt" 2>&1 &
+  began=$SECONDS
+  timeout 200 "$programs/still.exe" "--$net" link < /dev/null > "$work/$net.txt" 2>&1 &
   reader=$!
-  for _ in $(seq 110); do
+  for _ in $(seq 190); do
     if grep -q "$says" "$work/$net.txt" || ! kill -0 $reader 2>/dev/null; then break; fi
     sleep 1
   done
+  took=$((SECONDS - began))
   grep -q "$says" "$work/$net.txt" || { cut -c1-200 "$work/$net.txt" | head -20; fail "$net did not get as far as linking"; }
   ps -Command "Get-Process | Where-Object { \$_.Path -like '$(cygpath -w "$programs")\\*' } | Stop-Process -Force -ErrorAction SilentlyContinue" || true
   wait $reader || true
   sleep 1
   [ -z "$(ps -Command "Get-Process still-$net,simplex-chat -ErrorAction SilentlyContinue")" ] || fail "the $net bridge stayed open without still"
   if head -c 15 "$data/$net/session.db" | grep -q 'SQLite format 3'; then fail "$net's login is not encrypted"; fi
-  echo "$net got as far as linking, inside its sandbox"
+  echo "$net got as far as linking, inside its sandbox, in $((took))s"
 done
 if head -c 15 "$data/messages.db" | grep -q 'SQLite format 3'; then fail "messages are not encrypted"; fi
 for file in "$data"/simplex/chat_*.db; do

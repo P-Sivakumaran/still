@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"still/pipe"
 )
 
 var (
@@ -57,6 +59,9 @@ type live struct {
 	events chan []byte
 	stop   sync.Once
 }
+
+// patience is how long simplex-chat may take to answer. still itself waits a little longer.
+const patience = 3 * time.Minute
 
 // openChat starts simplex-chat. The key of its database and the password of its socket go in on
 // stdin, because other programs can read a program's arguments and environment.
@@ -99,9 +104,16 @@ func openChat(bin, dir, key string) (*live, error) {
 		_ = cmd.Wait()
 		close(chat.exited)
 	}()
-	deadline := time.Now().Add(45 * time.Second)
+	// The first start makes its database in hundreds of small steps, which a busy disk stretches from
+	// seconds to minutes. If the program gives up, that is noticed at once.
+	started := time.Now()
+	told := false
 	var last error
-	for time.Now().Before(deadline) {
+	for time.Since(started) < patience {
+		if !told && time.Since(started) > 15*time.Second {
+			told = true
+			pipe.Emit(pipe.Object{"type": "notice", "text": "SimpleX is still getting ready. The first time can take a few minutes."})
+		}
 		select {
 		case <-chat.exited:
 			chat.Close()

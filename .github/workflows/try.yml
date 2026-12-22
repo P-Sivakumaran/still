@@ -69,8 +69,8 @@ jobs:
             cp client/target/debug/still.exe client/target/debug/still-simplex.exe client/target/simplex/bin/* "$1/"
             echo "== $1 ($2)"
             start=$SECONDS
-            timeout 130 "$1/still.exe" --simplex link < /dev/null > link.txt 2>&1 &
-            for n in $(seq 65); do
+            timeout 300 "$1/still.exe" --simplex link < /dev/null > link.txt 2>&1 &
+            for n in $(seq 145); do
               sleep 2
               if grep -q '48;2;255;255;255m' link.txt; then echo "code after $((SECONDS-start))s"; break; fi
               if grep -q '^still:' link.txt; then echo "failed after $((SECONDS-start))s"; cat link.txt; break; fi
@@ -80,12 +80,13 @@ jobs:
               fi
             done
             powershell -NoProfile -Command "Get-Process | Where-Object { \$_.Path -like '$(cygpath -w "$1")\\*' } | Stop-Process -Force"
-            wait
+            sleep 1
           }
-          one "$local/Programs/still" first
-          icacls "$(cygpath -w "$local/Programs/still/libcrypto-3-x64.dll")"
-          icacls "$(cygpath -w "$local/Programs/still/simplex-chat.exe")"
-          one "$local/Programs/still" "second, copied again"
-          one "$PWD/elsewhere" "on the other drive"
-          one "$local/Programs/still" "third"
-          powershell -NoProfile -Command "Get-MpComputerStatus | Format-List RealTimeProtectionEnabled,AntivirusEnabled"
+          one "$local/Programs/still" "quiet disk"
+          # Many programs writing and flushing at once, on the same drive.
+          mkdir -p "$local/busy"
+          for k in 1 2 3 4 5 6; do (while [ ! -f "$local/busy/stop" ]; do dd if=/dev/zero of="$local/busy/$k" bs=1M count=400 conv=fsync 2>/dev/null; done) & done
+          sleep 5
+          one "$local/Programs/still" "busy disk"
+          touch "$local/busy/stop"
+          sleep 5
