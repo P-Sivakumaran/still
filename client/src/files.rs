@@ -61,28 +61,30 @@ pub fn voice(bytes: &[u8], seconds: u32) -> Result<Outgoing> {
     })
 }
 
-/// A path as a terminal pastes it when a file is dropped there: quoted, or with backslashes.
+/// A path as a terminal pastes it when a file is dropped there: quoted, or with backslashes. On
+/// Windows a backslash is part of the path.
 pub fn typed_path(text: &str) -> PathBuf {
     let text = text.trim();
     let bare = ['\'', '"'].iter().find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote));
     let mut path = String::new();
-    let mut plain = bare.is_some();
+    let whole = bare.is_some() || cfg!(target_os = "windows");
+    let mut plain = whole;
     for c in bare.unwrap_or(text).chars() {
         if c == '\\' && !plain {
             plain = true;
             continue;
         }
-        plain = bare.is_some();
+        plain = whole;
         path.push(c);
     }
-    match path.strip_prefix("~/") {
+    match path.strip_prefix("~/").or(path.strip_prefix("~\\").filter(|_| cfg!(target_os = "windows"))) {
         Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
         None => PathBuf::from(path),
     }
 }
 
 pub fn downloads() -> PathBuf {
-    std::env::home_dir().unwrap_or_default().join("Downloads")
+    os::downloads().unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Downloads"))
 }
 
 /// Saves a stranger's file under a harmless name. An existing file is never replaced. The system
@@ -168,7 +170,12 @@ mod tests {
         assert!(attach(&dir).is_err() && attach(&dir.join("none")).is_err());
         fs::write(dir.join("a.txt"), "hi").unwrap();
         assert_eq!(attach(&dir.join("a.txt")).unwrap().label, "file a.txt, 1 KB");
-        assert_eq!(typed_path(r"/a/my\ photo\(1\).jpg "), PathBuf::from("/a/my photo(1).jpg"));
+        if cfg!(target_os = "windows") {
+            assert_eq!(typed_path(r#""C:\my photos\a (1).jpg" "#), PathBuf::from(r"C:\my photos\a (1).jpg"));
+            assert_eq!(typed_path(r"~\a.jpg"), std::env::home_dir().unwrap().join("a.jpg"));
+        } else {
+            assert_eq!(typed_path(r"/a/my\ photo\(1\).jpg "), PathBuf::from("/a/my photo(1).jpg"));
+        }
         assert_eq!(typed_path("'/a/my photo.jpg'"), PathBuf::from("/a/my photo.jpg"));
         fs::remove_dir_all(dir).unwrap();
     }

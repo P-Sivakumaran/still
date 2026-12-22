@@ -75,6 +75,11 @@ pub fn open_place(lat: f64, lon: f64) -> Result<()> {
     Ok(())
 }
 
+/// Where saved files go, if it is not the usual place.
+pub fn downloads() -> Option<PathBuf> {
+    None
+}
+
 /// Shows a file in Finder. It is not opened.
 pub fn show(path: &Path) {
     let _ = Command::new("/usr/bin/open").arg("-R").arg(path).status();
