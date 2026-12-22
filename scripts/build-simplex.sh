@@ -5,22 +5,34 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cache="$root/client/target/simplex"
+. "$root/scripts/nets.sh"
 commit=67637ca92d2e171d705c81ae871e154016707f4e
-src="$cache/src"
-out="$cache/bin/simplex-chat"
+# Paths get long in here, and Windows has a limit. STILL_SIMPLEX_WORK moves the work to a short one.
+work="${STILL_SIMPLEX_WORK:-$cache}"
+src="$work/src"
+out="$cache/bin/simplex-chat$EXE"
 patch="$root/scripts/simplex-chat.patch"
-made="$commit $(shasum -a 256 "$patch" | cut -d " " -f 1)"
+if [ -n "$EXE" ]; then sum=sha256sum; else sum="shasum -a 256"; fi
+made="$commit $($sum "$patch" | cut -d " " -f 1)"
 ghcup="$cache/.ghcup"
 if [ -f "$cache/COMMIT" ] && [ "$(cat "$cache/COMMIT")" = "$made" ] && [ -x "$out" ]; then
   exit 0
 fi
+if [ -n "$EXE" ]; then
+  msys="${MSYS2_ROOT:-/c/msys64}"
+  ghcup=$(command -v ghcup || echo /c/ghcup/bin/ghcup)
+  if [ ! -x "$msys/usr/bin/bash.exe" ] || ! "$ghcup" --version >/dev/null 2>&1; then
+    echo "install MSYS2 (msys2.org) and GHCup (haskell.org/ghcup) first; SimpleX is written in Haskell" >&2
+    exit 1
+  fi
+fi
 # Homebrew is in /opt/homebrew on Apple silicon and in /usr/local on Intel.
 openssl=$(PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" brew --prefix openssl@3 2>/dev/null || true)
-if [ -z "$openssl" ] || [ ! -d "$openssl/include" ]; then
+if [ -z "$EXE" ] && { [ -z "$openssl" ] || [ ! -d "$openssl/include" ]; }; then
   echo "brew install openssl@3 first; SimpleX will not build against LibreSSL" >&2
   exit 1
 fi
-mkdir -p "$cache"
+mkdir -p "$cache" "$work"
 free=$(df -k "$root" | awk 'NR==2 {print $4}')
 if [ "$free" -lt 8000000 ]; then
   echo "need about 8 GB free to compile simplex-chat; $free KB free" >&2
@@ -28,7 +40,7 @@ if [ "$free" -lt 8000000 ]; then
 fi
 if [ ! -d "$src/.git" ]; then
   echo "still: cloning simplex-chat $commit"
-  git clone --filter=blob:none --no-checkout https://github.com/simplex-chat/simplex-chat.git "$src"
+  git clone -c core.autocrlf=false -c core.longpaths=true --filter=blob:none --no-checkout https://github.com/simplex-chat/simplex-chat.git "$src"
 fi
 if [ "$(git -C "$src" rev-parse HEAD 2>/dev/null || true)" != "$commit" ]; then
   git -C "$src" fetch --depth 1 origin "$commit"
@@ -37,6 +49,15 @@ fi
 # Clean first, so a changed patch never lands on top of an old one.
 git -C "$src" checkout --force "$commit" -- apps/simplex-chat
 git -C "$src" apply "$patch"
+if [ -n "$EXE" ]; then
+  # MSYS2 has the C compiler and the tools OpenSSL is built with.
+  mkdir -p "$cache/bin"
+  MSYSTEM=UCRT64 CHERE_INVOKING=1 GHCUP="$(cygpath -w "$ghcup")" "$msys/usr/bin/bash.exe" -l "$(cygpath -m "$root/scripts/build-simplex-windows.sh")" "$(cygpath -m "$src")" "$(cygpath -m "$work")" "$(cygpath -m "$cache/bin")"
+  [ -x "$out" ]
+  printf '%s\n' "$made" > "$cache/COMMIT"
+  echo "STILL_SIMPLEX_BUILD_OK $out"
+  exit 0
+fi
 export GHCUP_INSTALL_BASE_PREFIX="$cache"
 export PATH="$ghcup/bin:$PATH"
 if [ ! -x "$ghcup/bin/ghcup" ]; then

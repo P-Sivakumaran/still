@@ -11,75 +11,69 @@ defaults:
   run:
     shell: bash
 jobs:
-  client:
+  signal:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: bridges/signal/go.mod
+          cache-dependency-path: bridges/*/go.sum
+      - run: choco install -y --no-progress protoc nasm ninja | tail -5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            client/target/libsignal/COMMIT
+            client/target/libsignal/*.a
+          key: libsignal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libsignal.sh') }}
+      - run: |
+          export PATH="/c/Program Files/NASM:$PATH"
+          which gcc; gcc --version | head -1
+          sed -i 's/ simplex"$/"/' scripts/nets.sh; grep NETS= scripts/nets.sh
+          scripts/build-bridge.sh
+          ls -la client/target/debug
+          objdump -p client/target/debug/still-signal.exe | grep 'DLL Name'
+          scripts/verify-signal-build.sh
+          git checkout scripts/nets.sh
+  simplex:
+    runs-on: windows-latest
+    timeout-minutes: 340
+    env:
+      STILL_SIMPLEX_WORK: C:/sx
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: bridges/signal/go.mod
+          cache-dependency-path: bridges/*/go.sum
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: simplex
+        with:
+          path: |
+            client/target/simplex/COMMIT
+            client/target/simplex/bin
+          key: simplex-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-simplex.sh', 'scripts/build-simplex-windows.sh', 'scripts/simplex-chat.patch') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.cargo/registry
-            client/target/debug
-          key: try-client-${{ github.run_id }}
-          restore-keys: try-client-
-      - name: lock
-        working-directory: client
-        run: |
-          cp Cargo.lock ../old.lock
-          cargo metadata --format-version 1 > /dev/null
-          if ! cmp -s Cargo.lock ../old.lock; then echo LOCK-CHANGED; gzip -9c Cargo.lock | base64 -w 200 | sed 's/^/LOCK:/'; diff ../old.lock Cargo.lock | grep '^[<>]' | head -80 || true; fi
-      - name: build
-        working-directory: client
-        run: |
-          export PATH="/c/Strawberry/perl/bin:$PATH"
-          cargo build --features app 2>&1 | grep -v '^ *Compiling\|^ *Download' | tail -900
-          test "${PIPESTATUS[0]}" = 0
+            C:/sx/cabal
+            C:/sx/openssl
+          key: sxwork-${{ github.run_id }}
+          restore-keys: sxwork-
+      - run: scripts/build-simplex.sh 2>&1 | tail -400
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: always()
         with:
           path: |
-            ~/.cargo/registry
-            client/target/debug
-          key: try-client-${{ github.run_id }}
-      - name: test
-        working-directory: client
-        run: |
-          export PATH="/c/Strawberry/perl/bin:$PATH"
-          cargo test --no-fail-fast -- --skip simplex_chat_listens 2>&1 | grep -v '^ *Compiling\|^test .* ok$' | tail -250
-          test "${PIPESTATUS[0]}" = 0
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        if: always()
+            C:/sx/cabal
+            C:/sx/openssl
+          key: sxwork-${{ github.run_id }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          go-version-file: bridges/signal/go.mod
-          cache-dependency-path: bridges/*/go.sum
-      - name: link
-        if: always()
-        run: |
-          out=$PWD/client/target/debug
-          for net in whatsapp instagram messenger simplex; do (cd bridges/$net && CGO_ENABLED=0 go build -trimpath -o $out/still-$net.exe .); done
-          set +e
-          timeout 40 $out/still.exe --whatsapp link > link.txt 2>&1 < /dev/null; echo "exit $?"
-          cut -c1-120 link.txt | sed 's/[^ -~]/#/g' | head -12; wc link.txt
-          ls -la "$LOCALAPPDATA/still" "$LOCALAPPDATA/still/whatsapp"
-          head -c 16 "$LOCALAPPDATA/still/whatsapp/session.db" | xxd
-          head -c 16 "$LOCALAPPDATA/still/messages.db" | xxd
-          cmdkey //list | grep -i still
-          icacls "$(cygpath -w "$LOCALAPPDATA/still/whatsapp")"
-          tasklist | grep -i still
-          timeout 20 $out/still.exe --chats; echo "exit $?"
-          timeout 40 $out/still.exe --instagram link > ig.txt 2>&1 < /dev/null; echo "exit $?"; head -c 1500 ig.txt
-  bridge:
-    if: false
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: bridges/signal/go.mod
-          cache-dependency-path: bridges/*/go.sum
-      - name: test the bridges
-        run: |
-          for net in whatsapp instagram messenger; do (cd bridges/$net && go vet ./... && go test ./... 2>&1 | tail -30); done
-          (cd bridges/simplex && go vet ./... && go test -skip TestLive ./... 2>&1 | tail -30)
+          path: |
+            client/target/simplex/COMMIT
+            client/target/simplex/bin
+          key: ${{ steps.simplex.outputs.cache-primary-key }}
+      - run: ls -la client/target/simplex/bin
+      - run: cd bridges/simplex && STILL_SIMPLEX_NET=1 CGO_ENABLED=0 go test -count=1 -timeout 600s -run TestLive -v . 2>&1 | tail -60
