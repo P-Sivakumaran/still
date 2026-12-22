@@ -6958,6 +6958,15 @@ mod tests {
     }
 
     #[test]
+    fn every_network_has_its_own_warning() {
+        let (app, _asks, _note) = linked();
+        for net in Net::ALL {
+            assert!(app.warning(Setting::Erase(net)).contains(net.name()), "{}", net.name());
+            assert_eq!(app.warning(Setting::Account(net)).contains("Meta"), net.copies_login(), "{}", net.name());
+        }
+    }
+
+    #[test]
     fn settings_unlink_stops_the_connection_first() {
         let (mut app, asks, note) = linked();
         press(&mut app, &[Key::Char(',')]);
