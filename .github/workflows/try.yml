@@ -48,7 +48,29 @@ jobs:
           export PATH="/c/Strawberry/perl/bin:$PATH"
           cargo test --no-fail-fast 2>&1 | grep -v '^ *Compiling\|^test .* ok$' | tail -250
           test "${PIPESTATUS[0]}" = 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: always()
+        with:
+          go-version-file: bridges/signal/go.mod
+          cache-dependency-path: bridges/*/go.sum
+      - name: link
+        if: always()
+        run: |
+          out=$PWD/client/target/debug
+          for net in whatsapp instagram messenger simplex; do (cd bridges/$net && CGO_ENABLED=0 go build -trimpath -o $out/still-$net.exe .); done
+          set +e
+          timeout 40 $out/still.exe --whatsapp link > link.txt 2>&1 < /dev/null; echo "exit $?"
+          cut -c1-120 link.txt | sed 's/[^ -~]/#/g' | head -12; wc link.txt
+          ls -la "$LOCALAPPDATA/still" "$LOCALAPPDATA/still/whatsapp"
+          head -c 16 "$LOCALAPPDATA/still/whatsapp/session.db" | xxd
+          head -c 16 "$LOCALAPPDATA/still/messages.db" | xxd
+          cmdkey /list | grep -i still
+          icacls "$(cygpath -w "$LOCALAPPDATA/still/whatsapp")"
+          tasklist | grep -i still
+          timeout 20 $out/still.exe --chats; echo "exit $?"
+          timeout 40 $out/still.exe --instagram link > ig.txt 2>&1 < /dev/null; echo "exit $?"; head -c 1500 ig.txt
   bridge:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

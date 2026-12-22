@@ -1176,6 +1176,7 @@ mod tests {
         assert_eq!(store.chats().unwrap().iter().filter(|chat| chat.name == "+1").count(), 1);
         assert_eq!(left.iter().map(Item::blurb).collect::<Vec<_>>(), ["B"]);
         assert_eq!(store.chats().unwrap().len(), 2, "another person's id was touched");
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

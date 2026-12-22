@@ -6266,7 +6266,13 @@ mod tests {
         app.key(Key::Char('z'), Mods { shift: true, ..cmd }).unwrap();
         app.key(Key::Char('v'), cmd).unwrap();
         assert_eq!(text(&app), "Nosee you on friday");
-        app.key(Key::Backspace, cmd).unwrap();
+        // To the start of the line on a Mac, and only one word on Windows.
+        if cfg!(target_os = "windows") {
+            app.key(Key::Char('a'), cmd).unwrap();
+            press(&mut app, &[Key::Backspace]);
+        } else {
+            app.key(Key::Backspace, cmd).unwrap();
+        }
         app.paste("see you on friday");
         app.key(Key::Left, Mods { shift: true, ..alt }).unwrap();
         assert_eq!(chosen(&app), "friday");

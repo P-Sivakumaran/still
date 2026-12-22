@@ -1,5 +1,5 @@
 //! The helper is still itself, so these need the built program.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "windows"))]
 
 use still_chat::helper;
 

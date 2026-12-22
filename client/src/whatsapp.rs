@@ -624,7 +624,7 @@ mod tests {
         let saved = converse(Net::WhatsApp, fake(script), "k1", Some(Duration::from_millis(50)), &mut store, None, &mut |_| {}).unwrap();
         assert_eq!(saved, 1);
         assert_eq!(store.chats().unwrap()[0].name, "Ann");
-        let err = converse(Net::WhatsApp, fake(r#"read k; printf '{"type":"error","text":"bad\\u001b[2J"}\n'"#), "k", Some(Duration::ZERO), &mut store, None, &mut |_| {});
+        let err = converse(Net::WhatsApp, fake(r#"read k; printf '%s\n' '{"type":"error","text":"bad\u001b[2J"}'"#), "k", Some(Duration::ZERO), &mut store, None, &mut |_| {});
         assert_eq!(err.unwrap_err().to_string(), "bad[2J");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -672,7 +672,7 @@ mod tests {
     fn a_notice_is_shown_and_the_bridge_carries_on() {
         let mut store = Store::in_memory().unwrap();
         let script = r#"read key
-            printf '{"type":"notice","text":"Encrypted chats are off\u001b[2J"}\n'
+            printf '%s\n' '{"type":"notice","text":"Encrypted chats are off\u001b[2J"}'
             echo '{"type":"login","agent":"Mozilla/5.0 (X11; Linux x86_64) Chrome/157"}'
             echo '{"type":"login","agent":"bad agent"}'
             echo '{"type":"batch","n":1,"rooms":{"!fb/1":"Ann"},"events":[]}'

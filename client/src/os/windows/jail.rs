@@ -53,11 +53,13 @@ pub fn caged(cage: &Cage, args: &[OsString]) -> Result<Command> {
     Ok(command)
 }
 
-/// This program. A test is a program of its own, in a folder next to the real one.
+/// This program. A test is a program of its own, somewhere below the folder with the real one.
 fn launcher() -> Result<PathBuf> {
     let me = std::env::current_exe()?;
-    let folder = me.parent().context("a program has a folder")?;
-    Ok(if folder.ends_with("deps") { folder.with_file_name("still.exe") } else { me })
+    if me.file_stem().is_some_and(|name| name == "still" || name == "still-app") {
+        return Ok(me);
+    }
+    Ok(me.ancestors().skip(1).map(|folder| folder.join("still.exe")).find(|path| path.is_file()).unwrap_or(me))
 }
 
 /// The little that Windows' own libraries need to start. The person's other variables stay out.
@@ -375,7 +377,8 @@ mod tests {
         assert!(!other.0, "another file was readable: {other:?}");
         let child = shell(&["whoami.exe"]);
         assert!(!child.0, "another program started: {child:?}");
-        let web = run(bridge(&curl), &["-sS", "-o", "NUL", "-w", "%{http_code}", "https://github.com/robots.txt"]);
+        let page = inside.join("page");
+        let web = run(bridge(&curl), &["-sS", "-o", page.to_str().unwrap(), "-w", "%{http_code}", "https://github.com/robots.txt"]);
         assert_eq!(web, (true, "200".to_string()), "names and port 443 must work");
         let here = run(bridge(&curl), &["-sS", "--max-time", "3", &format!("http://127.0.0.1:{port}")]);
         assert!(!here.0, "a program on this PC was reachable: {here:?}");
@@ -408,8 +411,8 @@ mod tests {
         let sealed = |program: &str, args: &[&str]| run(Cage { name: "test-sealed", program: &system(program), partner: None, folder: None, online: false }, args);
         assert!(sealed("cmd.exe", &["/d", "/c", "echo", "hi"]).0, "programs run in it");
         assert!(!sealed("cmd.exe", &["/d", "/c", "type", dir.join("secret").to_str().unwrap()]).0, "a file was readable");
-        let web = sealed("curl.exe", &["-sS", "--max-time", "5", "-o", "NUL", "https://1.1.1.1/"]);
-        assert!(!web.0, "the network was reachable: {web:?}");
+        let web = sealed("curl.exe", &["-sS", "--max-time", "5", "https://1.1.1.1/"]);
+        assert!(!web.0 && web.1.starts_with("curl:"), "the network was reachable: {web:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
