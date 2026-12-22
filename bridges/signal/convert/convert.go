@@ -4,6 +4,7 @@ package convert
 
 import (
 	"strings"
+	"time"
 
 	"still/pipe"
 )
@@ -57,10 +58,15 @@ func DisplayName(contact, nickname, profile, e164 string) string {
 	return ""
 }
 
+// EventID is Signal's own id for a message: the chat and the time it was sent.
+func EventID(room string, ts int64) string {
+	return "$" + strings.TrimPrefix(room, "!") + "/" + itoa(ts)
+}
+
 // Text is one message still can show. ts is milliseconds.
 func Text(room, sender, name, body string, ts int64) pipe.Object {
 	return pipe.Object{
-		"event_id":         "$" + strings.TrimPrefix(room, "!") + "/" + itoa(ts),
+		"event_id":         EventID(room, ts),
 		"room_id":          room,
 		"sender":           sender,
 		"origin_server_ts": ts,
@@ -68,6 +74,36 @@ func Text(room, sender, name, body string, ts int64) pipe.Object {
 		"still.name":       name,
 		"content":          pipe.Object{"msgtype": "m.text", "body": body},
 	}
+}
+
+// Ends makes a message disappear some seconds after from. Signal starts the clock of a message
+// you got when you read it. still never tells Signal you did, so from is when it was saved.
+func Ends(event pipe.Object, from time.Time, seconds uint32) {
+	if seconds == 0 {
+		return
+	}
+	event["still.expires_ts"] = from.Add(time.Duration(seconds) * time.Second).UnixMilli()
+	event["content"].(pipe.Object)["com.beeper.disappearing_timer"] = pipe.Object{"type": "after_send"}
+}
+
+// Deletion is a sender taking back a message. still deletes it only if the same person sent it.
+func Deletion(room, sender string, target int64) pipe.Object {
+	id := EventID(room, target)
+	return pipe.Object{
+		"type": "m.room.redaction", "event_id": id + "/deleted", "room_id": room, "sender": sender,
+		"redacts": id, "still.admin": false,
+	}
+}
+
+// Timer is a chat's disappearing time. Signal numbers its changes, so an old one cannot undo a new one.
+type Timer struct{ Seconds, Version uint32 }
+
+// Next is the timer after a message that carried these.
+func (t Timer) Next(seconds, version uint32) Timer {
+	if version < t.Version {
+		return t
+	}
+	return Timer{seconds, version}
 }
 
 func uuid(s string) bool {

@@ -78,7 +78,11 @@ func run(mode, dir string) error {
 	if mode != "link" && device == nil {
 		return errUnlinked
 	}
-	b := &bridge{ctx: ctx, container: container, names: map[uuid.UUID]string{}, rooms: map[string]string{}}
+	clocks, err := openTimers(ctx, raw)
+	if err != nil {
+		return errors.New("open session")
+	}
+	b := &bridge{ctx: ctx, container: container, timers: clocks, names: map[uuid.UUID]string{}, rooms: map[string]string{}}
 	if mode == "link" {
 		device, err = b.link()
 		if err != nil {
@@ -109,6 +113,7 @@ type bridge struct {
 	ctx       context.Context
 	container *store.Container
 	client    *signalmeow.Client
+	timers    timers
 
 	mu    sync.Mutex
 	names map[uuid.UUID]string
@@ -251,11 +256,7 @@ func (b *bridge) handle(evt events.SignalEvent) bool {
 
 func (b *bridge) chat(evt *events.ChatEvent) bool {
 	dm, ok := evt.Event.(*signalpb.DataMessage)
-	if !ok || dm.GetIsViewOnce() {
-		return true
-	}
-	body := dm.GetBody()
-	if strings.TrimSpace(body) == "" {
+	if !ok {
 		return true
 	}
 	room, ok := roomOf(evt.Info.ChatID)
@@ -264,6 +265,21 @@ func (b *bridge) chat(evt *events.ChatEvent) bool {
 	}
 	sender, ok := convert.Sender(evt.Info.Sender.String())
 	if !ok {
+		return true
+	}
+	if gone := dm.GetDelete().GetTargetSentTimestamp(); gone != 0 {
+		pipe.Deliver(object{"events": []object{convert.Deletion(room, sender, int64(gone))}, "me": "@sg/" + b.client.Store.ACI.String()})
+		return true
+	}
+	changed := dm.GetFlags()&uint32(signalpb.DataMessage_EXPIRATION_TIMER_UPDATE) != 0
+	body := dm.GetBody()
+	if changed || dm.GetIsViewOnce() || strings.TrimSpace(body) != "" {
+		if err := b.follow(room, dm); err != nil {
+			// Signal sends it again. Forgetting a timer would leave messages that should disappear.
+			return false
+		}
+	}
+	if changed || dm.GetIsViewOnce() || strings.TrimSpace(body) == "" {
 		return true
 	}
 	name := b.nameOf(evt.Info.Sender)
@@ -277,8 +293,10 @@ func (b *bridge) chat(evt *events.ChatEvent) bool {
 	if ts == 0 {
 		ts = int64(evt.Info.ServerTimestamp)
 	}
+	event := convert.Text(room, sender, name, body, ts)
+	convert.Ends(event, time.Now(), dm.GetExpireTimer())
 	batch := object{
-		"events": []object{convert.Text(room, sender, name, body, ts)},
+		"events": []object{event},
 		"me":     "@sg/" + b.client.Store.ACI.String(),
 	}
 	if label := b.remember(room, name); label != "" {
@@ -287,6 +305,22 @@ func (b *bridge) chat(evt *events.ChatEvent) bool {
 	// Deliver returns only after still has saved the batch, and the delivery receipt follows this return.
 	pipe.Deliver(batch)
 	return true
+}
+
+// follow keeps the disappearing time of a direct chat, which every ordinary message carries.
+func (b *bridge) follow(room string, dm *signalpb.DataMessage) error {
+	if _, direct := convert.DirectACI(room); !direct {
+		return nil
+	}
+	known, err := b.timers.of(b.ctx, room)
+	if err != nil {
+		return err
+	}
+	next := known.Next(dm.GetExpireTimer(), dm.GetExpireTimerVersion())
+	if next == known {
+		return nil
+	}
+	return b.timers.keep(b.ctx, room, next)
 }
 
 func (b *bridge) contacts(list []*types.Recipient) {
@@ -361,16 +395,31 @@ func (b *bridge) send(line string) {
 		refuse()
 		return
 	}
+	timer, err := b.timers.of(b.ctx, req.Chat)
+	if err != nil {
+		emit(object{"type": "sent", "n": req.N, "error": "Not sent: still could not read this chat's timer"})
+		return
+	}
 	body := req.Text
-	ts := uint64(time.Now().UnixMilli())
-	result := b.client.SendMessage(b.ctx, libsignalgo.NewACIServiceID(id), signalmeow.WrapDataMessage(&signalpb.DataMessage{
-		Body:      &body,
-		Timestamp: &ts,
-	}))
+	now := time.Now()
+	ts := uint64(now.UnixMilli())
+	message := &signalpb.DataMessage{Body: &body, Timestamp: &ts}
+	if timer.Seconds > 0 {
+		message.ExpireTimer = &timer.Seconds
+		if timer.Version > 0 {
+			message.ExpireTimerVersion = &timer.Version
+		}
+	}
+	result := b.client.SendMessage(b.ctx, libsignalgo.NewACIServiceID(id), signalmeow.WrapDataMessage(message))
 	if !result.WasSuccessful {
 		emit(object{"type": "sent", "n": req.N, "error": "Signal did not accept the message"})
 		return
 	}
+	// Signal does not send this Mac its own message back, so it is saved here.
+	me := "@sg/" + b.client.Store.ACI.String()
+	event := convert.Text(req.Chat, me, "me", body, int64(ts))
+	convert.Ends(event, now, timer.Seconds)
+	pipe.Deliver(object{"events": []object{event}, "me": me})
 	emit(object{"type": "sent", "n": req.N})
 }
 
