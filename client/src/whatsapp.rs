@@ -775,6 +775,8 @@ mod tests {
         let sport = listen.local_addr().unwrap().port().to_string();
         drop(listen);
         let err_path = inside.join("err");
+        // The bridge makes this one. See bridges/simplex/start_windows.go.
+        std::fs::create_dir_all(inside.join("AppData/Roaming")).unwrap();
         let folder = inside.to_str().unwrap();
         let args = [
             "--database",
@@ -797,6 +799,7 @@ mod tests {
             .unwrap()
             .env("HOME", &inside)
             .env("TMPDIR", &inside)
+            .env("USERPROFILE", &inside)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::from(File::create(&err_path).unwrap()))

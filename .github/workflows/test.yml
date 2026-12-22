@@ -111,13 +111,14 @@ jobs:
       - run: choco install -y --no-progress protoc nasm ninja
       - run: echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
       # Signal's library and SimpleX's program take long to build, and change only with these files.
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: libsignal
         with:
           path: |
             client/target/libsignal/COMMIT
             client/target/libsignal/*.a
           key: libsignal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libsignal.sh') }}
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: simplex
         with:
           path: |
@@ -133,6 +134,21 @@ jobs:
             !client/target/release/simplex-chat.exe
           key: windows-release-${{ hashFiles('client/Cargo.lock') }}
       - run: scripts/build-bridge.sh
+      # Saved now, so a check that fails below does not cost another hour.
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: steps.libsignal.outputs.cache-hit != 'true'
+        with:
+          path: |
+            client/target/libsignal/COMMIT
+            client/target/libsignal/*.a
+          key: ${{ steps.libsignal.outputs.cache-primary-key }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: steps.simplex.outputs.cache-hit != 'true'
+        with:
+          path: |
+            client/target/simplex/COMMIT
+            client/target/simplex/bin
+          key: ${{ steps.simplex.outputs.cache-primary-key }}
       - run: scripts/verify-simplex-build.sh
       - name: two SimpleX profiles talk
         # Uses SimpleX's own servers, so only when the program is new.
