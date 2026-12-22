@@ -2,6 +2,7 @@
 #
 #   install.ps1            put the programs next to this script in place, and add still to the Start menu
 #   install.ps1 -Update    get the newest version, then do the same. "update still" in the app runs this
+#                          A copy that was built here is built again, and any other is downloaded
 #   install.ps1 -Remove    take still off this PC. Your messages stay
 #   install.ps1 -Remove -Messages    and delete the messages, logins, and keys too. There is no undo
 #
@@ -65,6 +66,20 @@ function Install-From([string]$from) {
     Write-Output "installed in $home_"
 }
 
+function Build-Again([string]$source) {
+    $git = @("$env:ProgramFiles\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (!$git) { throw 'Git for Windows is needed to build still' }
+    Push-Location $source
+    # What a build prints as it goes is not an error.
+    $ErrorActionPreference = 'Continue'
+    & $git -lc 'scripts/build-windows.sh' 2>&1 | ForEach-Object { "$_" } | Out-Host
+    $worked = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    Pop-Location
+    if (!$worked) { throw 'the build failed' }
+    Join-Path $source 'client\target\release\still-windows-x64'
+}
+
 function Get-Newest {
     $folder = Join-Path $env:TEMP "still-$([Guid]::NewGuid().ToString('N'))"
     New-Item $folder -ItemType Directory | Out-Null
@@ -98,8 +113,13 @@ try {
     if ($Remove) { Remove-Still; exit 0 }
     if ($Update) {
         Start-Transcript $log -Append | Out-Null
-        $folder = Get-Newest
-        try { Install-From (Join-Path $folder 'still') } finally { Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue }
+        $source = Join-Path $PSScriptRoot 'source.txt'
+        $source = if (Test-Path $source) { (Get-Content $source -Raw).Trim() }
+        if ($source -and (Test-Path (Join-Path $source 'scripts\build-windows.sh'))) { Install-From (Build-Again $source) }
+        else {
+            $folder = Get-Newest
+            try { Install-From (Join-Path $folder 'still') } finally { Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
     else { Install-From $PSScriptRoot }
     if ($App -or !$Update) { Start-Process $shortcut }

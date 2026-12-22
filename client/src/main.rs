@@ -160,6 +160,11 @@ fn run() -> Result<ExitCode> {
     }
     let app_flags = 1 + usize::from(args.window) + usize::from(args.shelf) + 2 * usize::from(args.theme.is_some());
     if args.demo || env::args().len() == app_flags {
+        // A Mac opens an app only once by itself.
+        #[cfg(target_os = "windows")]
+        if !args.demo && in_app() && os::already_open() {
+            return Ok(ExitCode::SUCCESS);
+        }
         let mut app = App::new(if args.demo { demo::store(if args.picture.is_some() { 8 } else { 100 }, 40)? } else { private::open_store()? })?;
         if let Some(name) = &args.theme
             && !app.wear(name)

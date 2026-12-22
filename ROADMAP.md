@@ -38,7 +38,7 @@ The Windows version has a plan of its own, in [WINDOWS.md](WINDOWS.md).
 - [x] Plan file
 - [x] `Net::ALL` used everywhere, with no fixed count (`Net::COUNT`). Account keys go through `Net::numbered`, which checks bounds.
 - [x] Build scripts take the bridge list from `scripts/nets.sh`: build, copy, codesign, and checksum exceptions. A test keeps it equal to `Net::ALL`.
-- [x] Each bridge picks its sandbox profile (`Net::sandbox`). The default stays `whatsapp.sb`.
+- [x] Each bridge picks its sandbox profile (`Net::sandbox`). The default is `bridge.sb`.
 - [x] Test: number keys pick only networks that exist, and links are indexed by network.
 
 ### Removed: Telegram

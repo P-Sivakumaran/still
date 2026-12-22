@@ -804,16 +804,19 @@ mod tests {
             .unwrap();
         // The key of its database, then the password of its socket. See scripts/simplex-chat.patch.
         child.stdin.take().unwrap().write_all(format!("{}\n{}\n", "ab".repeat(32), "cd".repeat(32)).as_bytes()).unwrap();
-        // Windows lets no other program reach the port, not even still. What the program says does not
-        // show that it listens, so there the bridge's own live test does.
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
+        let reached = || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok();
         let up = (0..90).any(|_| {
             std::thread::sleep(Duration::from_millis(500));
             if cfg!(target_os = "windows") {
+                // No other program can reach the port there, so its open files have to say that it runs.
                 return inside.join("chat_chat.db").exists() && child.try_wait().unwrap().is_none();
             }
-            let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
-            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+            reached()
         });
+        if cfg!(target_os = "windows") {
+            assert!(!(0..20).any(|_| (std::thread::sleep(Duration::from_millis(250)), reached()).1), "another program could reach SimpleX's port");
+        }
         drop(Stop(child));
         if !up {
             let logged = std::fs::read_to_string(&err_path).unwrap_or_default();

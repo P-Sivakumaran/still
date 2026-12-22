@@ -4,9 +4,11 @@
 
 | Way | How | Good for |
 |---|---|---|
-| Menu bar | `Still.app`, or `still --shelf` | a quick look. A click on the icon drops the panel |
+| Menu bar, or tray on Windows | the app, or `still --shelf` | a quick look. A click on the icon shows the panel |
 | Window | `cmd enter` in the panel, or `still --window` | longer chats |
 | Terminal | `still` | keyboard-only use, inside any terminal |
+
+On Windows, `ctrl` does what `cmd` does here, and a new icon may be behind the `^` next to the clock. Drag it out to keep it in sight.
 
 All three are the same app, with the same chats. In the terminal, pictures are sharpest in kitty, Ghostty, WezTerm, iTerm2, and foot. Other terminals draw them with half blocks.
 
@@ -23,7 +25,7 @@ Press `?` in still for the full list. These are the ones worth learning first:
 | `enter` | open a chat, then write, then send |
 | `esc` | go back |
 | `alt enter` | new line while writing |
-| `shift` arrows | select while writing. `alt` arrows move a word at a time |
+| `shift` arrows | select while writing. `alt` arrows move a word at a time, or `ctrl` arrows on Windows |
 | `cmd a` `c` `x` `v` `z` | select all, copy, cut, paste, undo |
 | `/` | find a chat or a message |
 | `s`, or a click | pick a message to reply, react, copy, edit, or unsend. `c` copies its link |
@@ -45,7 +47,7 @@ Press `?` in still for the full list. These are the ones worth learning first:
 | `,` | settings |
 | `q` | quit |
 
-In the menu-bar app, `cmd 1` to `cmd 9` move the panel like a number pad, `cmd 0` resets it, `cmd t` keeps it on top, and `cmd +` `cmd -` change the text size.
+In the panel and its window, `cmd 1` to `cmd 9` move the panel like a number pad, `cmd 0` resets it, `cmd t` keeps it on top, and `cmd +` `cmd -` change the text size.
 
 ## Media
 
@@ -63,18 +65,20 @@ Click **people** at the top of the chat list, or press `P`. It lists your WhatsA
 |---|---|
 | `/` | find someone by name, about line, or number. A local number like `0400 000 003` works too |
 | `enter` | open their chat, or start one |
-| `n` | write a note about them. `enter` keeps it, `alt enter` starts a new line, `esc` drops the change. Notes stay on this Mac and are found by `/` |
+| `n` | write a note about them. `enter` keeps it, `alt enter` starts a new line, `esc` drops the change. Notes stay on this computer and are found by `/` |
 | `m` | join this person with someone else, when they are the same person on another network. Pick them and press `enter` |
 | `c` | copy their number |
 | `esc` | clear what you typed, then go back to the chats |
 
 The card also shows what you share: groups you are both in, the photos, videos, and files in your chat, and its newest links. Click a group to open it, or a link to open it in your browser.
 
-When someone on another network has the same name, the card asks "maybe also them". Click **join** to put them on one card. **separate** under "also" splits them again. Joining is kept only on this Mac.
+When someone on another network has the same name, the card asks "maybe also them". Click **join** to put them on one card. **separate** under "also" splits them again. Joining is kept only on this computer.
 
 ## Hiding messages
 
-The eye button, or `x`, covers every message until you point at it. The window and the menu-bar panel each remember their own choice.
+The eye button, or `x`, covers every message until you point at it. The window and the panel each remember their own choice.
+
+On Windows, still's window is also left out of screenshots, shared screens, and Recall. "allow screenshots" in settings changes that.
 
 ## Settings
 
@@ -84,12 +88,12 @@ Open them with `,`. Left and right change a value.
 |---|---|
 | look | theme, chat list spacing, fold the chat list, photos in color or retro, media in chats |
 | privacy | hide words until you point at them, keep who has seen your messages, tell WhatsApp you read |
-| messages | type right away, a nudge from the Dock icon when a message comes |
+| messages | type right away, a nudge from the Dock icon or the taskbar button when a message comes |
 | accounts | link or unlink WhatsApp, Instagram, Messenger, Signal, and SimpleX |
 
-The menu-bar app adds text size, panel size, the unread count in the menu bar and Dock, keep on top, where the panel opens, reset position, and "update still", which rebuilds and restarts the app.
+The app adds text size, panel size, the unread count on its icons, keep on top, where the panel opens, reset position, and "update still", which gets the newest version and restarts the app.
 
-`.` opens the same list for one chat: keep at the top, mute, archive, mark unseen, find in this chat, and delete this chat from this Mac. None of these tell the network.
+`.` opens the same list for one chat: keep at the top, mute, archive, mark unseen, find in this chat, and delete this chat from this computer. None of these tell the network.
 
 ## Themes
 

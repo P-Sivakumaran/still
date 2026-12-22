@@ -499,7 +499,7 @@ func (b *bridge) secretOffline() error {
 	off := b.secretOff != ""
 	b.mu.Unlock()
 	if off {
-		return errors.New("Not sent: encrypted chats are off on this Mac for now. Plain chats still work")
+		return errors.New("Not sent: encrypted chats are off on this computer for now. Plain chats still work")
 	}
 	return errOffline
 }

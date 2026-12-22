@@ -54,6 +54,23 @@ if ($part -eq 'sign') {
   }
   exit 0
 }
+if ($part -eq 'again') {
+  $app = Start-Process "$exe\still-app.exe" -PassThru; Start-Sleep 5
+  "first:"; Windows-Of $app.Id | Where-Object { $_.Shown -and $_.Title -eq 'still' } | Format-Table -AutoSize | Out-String -Width 200
+  Shot 'first'
+  $n = Start-Process notepad -PassThru; Start-Sleep 3
+  "behind:"; Windows-Of $app.Id | Where-Object { $_.Shown -and $_.Title -eq 'still' } | Format-Table -AutoSize | Out-String -Width 200
+  $two = Start-Process "$exe\still-app.exe" -PassThru; Start-Sleep 3
+  "second gone: $($two.HasExited) $($two.ExitCode)"
+  "again:"; Windows-Of $app.Id | Where-Object { $_.Shown -and $_.Title -eq 'still' } | Format-Table -AutoSize | Out-String -Width 200
+  # Let words and pictures be seen, and be in a screenshot.
+  Keys ','; Shot 'panel-settings'; Keys '{ESC}'
+  Keys '^{ENTER}'; Start-Sleep 1; Shot 'first-window'
+  Keys 'w'; Shot 'link'
+  Stop-Process $app, $n -ErrorAction SilentlyContinue
+  Get-ChildItem "$env:LOCALAPPDATA\still" | Out-String
+  exit 0
+}
 if ($part -eq 'terminal') {
   $t = Start-Process "$exe\still.exe" -ArgumentList '--demo' -PassThru
   Start-Sleep 5; Shot 'terminal'
