@@ -28,7 +28,7 @@ jobs:
         run: |
           cp Cargo.lock ../old.lock
           cargo metadata --format-version 1 > /dev/null
-          if ! cmp -s Cargo.lock ../old.lock; then echo LOCK-CHANGED; gzip -9c Cargo.lock | base64 -w 200 | sed 's/^/LOCK:/'; diff ../old.lock Cargo.lock | grep '^[<>]' | head -80; fi
+          if ! cmp -s Cargo.lock ../old.lock; then echo LOCK-CHANGED; gzip -9c Cargo.lock | base64 -w 200 | sed 's/^/LOCK:/'; diff ../old.lock Cargo.lock | grep '^[<>]' | head -80 || true; fi
       - name: build
         working-directory: client
         run: |
