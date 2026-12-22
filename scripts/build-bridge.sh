@@ -33,6 +33,7 @@ for net in $NETS; do
     if [ "$net" = simplex ]; then
       "$root/scripts/build-simplex.sh"
       cp "$root/client/target/simplex/bin/simplex-chat$EXE" "$out/simplex-chat$EXE"
+      if [ -n "$EXE" ]; then cp "$root/client/target/simplex/bin/libcrypto-3-x64.dll" "$out/"; fi
     fi
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="$strip" -o "$out/still-$net$EXE" .
   fi

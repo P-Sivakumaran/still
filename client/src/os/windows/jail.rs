@@ -118,6 +118,11 @@ impl Inside {
             // What came with Windows, or is in Program Files, can be read already, and says no here.
             let _ = allow(program, container.0, READ_AND_RUN, ACE_FLAGS(0));
         }
+        // SimpleX's program brings a library with it.
+        let beside = cage.partner.and_then(Path::parent).and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten().map(|entry| entry.path());
+        for library in beside.filter(|path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("dll"))) {
+            let _ = allow(&library, container.0, READ_AND_RUN, ACE_FLAGS(0));
+        }
         if let Some(folder) = cage.folder {
             allow(folder, container.0, CHANGE, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)?;
         }

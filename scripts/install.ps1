@@ -17,7 +17,7 @@ $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\still'
 $log = Join-Path $env:TEMP 'still-update.log'
 $site = 'https://github.com/P-Sivakumaran/still/releases/latest/download'
 $zip = 'still-windows-x64.zip'
-$needed = @('still.exe', 'still-app.exe', 'still-whatsapp.exe', 'still-instagram.exe', 'still-messenger.exe', 'still-signal.exe', 'still-simplex.exe', 'simplex-chat.exe', 'install.ps1')
+$needed = @('still.exe', 'still-app.exe', 'still-whatsapp.exe', 'still-instagram.exe', 'still-messenger.exe', 'still-signal.exe', 'still-simplex.exe', 'simplex-chat.exe', 'libcrypto-3-x64.dll', 'install.ps1')
 
 function Stop-Still {
     if ($App) { Stop-Process -Id $App -Force -ErrorAction SilentlyContinue }

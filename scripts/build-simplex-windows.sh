@@ -50,5 +50,12 @@ rm -rf dist-newstyle/src
 # Asking cabal where it is would make it fetch the sources again.
 cp "$(find dist-newstyle/build -name simplex-chat.exe -type f | head -n 1)" "$bin/simplex-chat.exe"
 strip "$bin/simplex-chat.exe"
-echo "it needs:"
-objdump -p "$bin/simplex-chat.exe" | grep 'DLL Name' | sort -u
+# It loads OpenSSL from beside it. Everything else it needs comes with Windows.
+cp "$ssl/libcrypto-3-x64.dll" "$bin/"
+strip --strip-unneeded "$bin/libcrypto-3-x64.dll"
+if objdump -p "$bin"/* | sed -n 's/.*DLL Name: //p' | grep -v -i -E '^(api-ms-win-.*|libcrypto-3-x64)\.dll$' | while read -r name; do
+  [ -f "$(cygpath -S)/$name" ] || echo "$name"
+done | sort -u | grep .; then
+  echo "simplex-chat needs these, and they are not part of Windows" >&2
+  exit 1
+fi
