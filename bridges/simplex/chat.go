@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"still/pipe"
 )
 
 var (
@@ -56,6 +58,26 @@ type live struct {
 	wait   map[string]chan []byte
 	events chan []byte
 	stop   sync.Once
+}
+
+// patience is how long simplex-chat may do nothing before it answers. Its first start makes its
+// database in hundreds of small steps, which a busy disk stretches from seconds to many minutes, so
+// it may take as long as it likes while its files change.
+const patience = 45 * time.Second
+
+// said is how often still hears that it is not ready yet. still gives up after a longer silence.
+const said = 30 * time.Second
+
+// steps changes whenever simplex-chat writes to its files.
+func steps(dir string) string {
+	names, _ := filepath.Glob(filepath.Join(dir, "chat_*"))
+	seen := ""
+	for _, name := range names {
+		if about, err := os.Stat(name); err == nil {
+			seen += fmt.Sprintf("%s %d %d\n", name, about.Size(), about.ModTime().UnixNano())
+		}
+	}
+	return seen
 }
 
 // openChat starts simplex-chat. The key of its database and the password of its socket go in on
@@ -99,9 +121,16 @@ func openChat(bin, dir, key string) (*live, error) {
 		_ = cmd.Wait()
 		close(chat.exited)
 	}()
-	deadline := time.Now().Add(45 * time.Second)
+	moved, told, seen := time.Now(), time.Now(), ""
 	var last error
-	for time.Now().Before(deadline) {
+	for time.Since(moved) < patience {
+		if now := steps(dir); now != seen {
+			moved, seen = time.Now(), now
+		}
+		if time.Since(told) > said {
+			told = time.Now()
+			pipe.Emit(pipe.Object{"type": "notice", "text": "SimpleX is getting ready. The first time can take a few minutes."})
+		}
 		select {
 		case <-chat.exited:
 			chat.Close()

@@ -826,8 +826,10 @@ mod tests {
             let tail = logged.chars().rev().take(800).collect::<String>().chars().rev().collect::<String>();
             panic!("simplex-chat did not listen on localhost inside the sandbox\n{tail}");
         }
-        assert!(!std::fs::read(inside.join("chat_chat.db")).unwrap().starts_with(b"SQLite format 3"), "its file is not encrypted");
-        std::fs::remove_dir_all(dir).unwrap();
+        // Windows ends the program a moment after its sandbox, and it holds its files until then.
+        let saved = (0..100).find_map(|_| std::fs::read(inside.join("chat_chat.db")).map_err(|_| std::thread::sleep(Duration::from_millis(50))).ok());
+        assert!(!saved.unwrap().starts_with(b"SQLite format 3"), "its file is not encrypted");
+        assert!((0..100).any(|_| std::fs::remove_dir_all(&dir).map_err(|_| std::thread::sleep(Duration::from_millis(50))).is_ok()), "its files stayed in use");
     }
 
     #[test]
