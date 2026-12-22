@@ -80,7 +80,7 @@ type bridge struct {
 	plain  *messagix.Client
 	secret *whatsmeow.Client
 	// Both connections have to be up before still says it is live, unless
-	// encrypted chats are not working on this Mac yet.
+	// encrypted chats are not working on this computer yet.
 	plainUp, secretUp, online bool
 	// secretOff says why encrypted chats are off, or is empty while they work.
 	secretOff string
@@ -275,7 +275,7 @@ func (b *bridge) connect(jar *cookies.Cookies) error {
 }
 
 // errNoSecret means encrypted chats cannot start now, but plain chats can.
-var errNoSecret = errors.New("encrypted chats are not working on this Mac yet")
+var errNoSecret = errors.New("encrypted chats are not working on this computer yet")
 
 // openSecret starts the encrypted connection for this round.
 func (b *bridge) openSecret(client *messagix.Client, round int) error {
@@ -626,7 +626,7 @@ func (b *bridge) handleSecret(round int, evt any) bool {
 // secretRefusal says why encrypted chats are off. The library's reasons hold no keys or tokens,
 // only what step failed, so the person can see them.
 func secretRefusal(err error) string {
-	const lead = "Encrypted Messenger chats are off on this Mac"
+	const lead = "Encrypted Messenger chats are off on this computer"
 	switch {
 	case errors.Is(err, messagix.ErrICDCUnauthorized):
 		return lead + ": Facebook did not trust this sign-in for them. Unlink Messenger and link it again to retry"

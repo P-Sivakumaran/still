@@ -201,7 +201,7 @@ fn ffmpeg(bytes: &[u8], before: &[&str], after: &[&str]) -> Result<Stop> {
         .chain(&["-f", "image2pipe", "-c:v", "ppm", "-"])
         .map(OsString::from)
         .collect();
-    let child = os::caged(&os::Cage { name: "video", program: &exe, partner: None, folder: None, online: false }, &args)?
+    let child = os::caged(&os::Cage { name: "video", program: &exe, partner: None, folder: None, online: false, blind: false }, &args)?
         .stdin(os::nameless("still-film", bytes)?)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -286,7 +286,7 @@ mod tests {
         {
             let secret = crate::voice::private_file("still-secret").unwrap();
             let cat = |path: &std::path::Path| {
-                let cage = os::Cage { name: "video", program: "/bin/cat".as_ref(), partner: None, folder: None, online: false };
+                let cage = os::Cage { name: "video", program: "/bin/cat".as_ref(), partner: None, folder: None, online: false, blind: false };
                 let mut command = os::caged(&cage, &[path.into()]).unwrap();
                 command.stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()
             };

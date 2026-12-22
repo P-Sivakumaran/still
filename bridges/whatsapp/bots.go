@@ -63,7 +63,7 @@ func missedAnswer(evt *events.UndecryptableMessage, r resolver) object {
 	}
 	out := convert(&events.Message{Info: evt.Info, Message: &waE2E.Message{}}, r)
 	if out != nil {
-		out["content"] = object{"msgtype": "m.notice", "body": "an AI answer this Mac cannot unlock, open it on your phone"}
+		out["content"] = object{"msgtype": "m.notice", "body": "an AI answer this computer cannot unlock, open it on your phone"}
 	}
 	return out
 }

@@ -20,19 +20,20 @@ use windows::Win32::Foundation::{CloseHandle, LocalFree, SetHandleInformation, E
 use windows::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_W,
 };
-use windows::Win32::Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
+use windows::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows::Win32::Security::{
     ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
 };
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::JobObjects::{
-    CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
     CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
@@ -42,12 +43,14 @@ const READ_AND_RUN: u32 = 0x0012_00A9;
 /// Windows' "internet, outgoing" permission. It covers every port, which a Mac's sandbox can narrow to 443.
 const INTERNET: &str = "S-1-15-3-1";
 static NO_CHILDREN: u32 = 1;
+/// Windows' whole window system refuses the program: no screen, no clipboard, no keys. A program that asks for it can't start.
+static NO_WINDOWS: u64 = 1 << 28;
 
 /// The words that follow `still --jail`.
 pub fn caged(cage: &Cage, args: &[OsString]) -> Result<Command> {
     let or_none = |path: Option<&Path>| path.map_or_else(|| OsString::from("-"), |path| path.as_os_str().to_owned());
     let mut command = quiet(launcher()?);
-    command.arg("--jail").arg(cage.name).arg(if cage.online { "online" } else { "offline" });
+    command.arg("--jail").arg(cage.name).arg(if cage.online { "online" } else { "offline" }).arg(if cage.blind { "blind" } else { "seeing" });
     command.arg(or_none(cage.folder)).arg(or_none(cage.partner)).arg(cage.program).args(args);
     command.env_clear().envs(kept()).current_dir(windows_folder());
     Ok(command)
@@ -71,10 +74,17 @@ fn kept() -> impl Iterator<Item = (OsString, OsString)> {
 
 /// What `still --jail` does. Returns the program's own exit code.
 pub fn serve(words: &[OsString]) -> Result<u32> {
-    let [name, online, folder, partner, program, args @ ..] = words else { bail!("--jail is for still itself") };
+    let [name, online, blind, folder, partner, program, args @ ..] = words else { bail!("--jail is for still itself") };
     let path = |word: &OsString| (word != "-").then(|| PathBuf::from(word));
     let (folder, partner, program) = (path(folder), path(partner), PathBuf::from(program));
-    let cage = Cage { name: name.to_str().context("name")?, program: &program, partner: partner.as_deref(), folder: folder.as_deref(), online: online == "online" };
+    let cage = Cage {
+        name: name.to_str().context("name")?,
+        program: &program,
+        partner: partner.as_deref(),
+        folder: folder.as_deref(),
+        online: online == "online",
+        blind: blind == "blind",
+    };
     // SAFETY: these are this process's own.
     let mine = unsafe { [GetStdHandle(STD_INPUT_HANDLE)?, GetStdHandle(STD_OUTPUT_HANDLE)?, GetStdHandle(STD_ERROR_HANDLE)?] };
     let inside = Inside::start(&cage, args, mine)?;
@@ -120,7 +130,7 @@ impl Inside {
             CapabilityCount: u32::from(cage.online),
             Reserved: 0,
         };
-        let job = job(if cage.partner.is_some() { 2 } else { 1 })?;
+        let job = job(Some(if cage.partner.is_some() { 2 } else { 1 }))?;
         let mut handles: Vec<HANDLE> = Vec::new();
         for handle in stdio {
             if !handles.contains(&handle) {
@@ -131,7 +141,7 @@ impl Inside {
             // SAFETY: the handle is open for as long as this call.
             unsafe { SetHandleInformation(*handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)? };
         }
-        let mut list = Attributes::new(4)?;
+        let mut list = Attributes::new(5)?;
         list.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &raw const rights, size_of::<SECURITY_CAPABILITIES>())?;
         // Nothing else that still has open goes in with it.
         list.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_ptr(), size_of_val(&handles[..]))?;
@@ -139,6 +149,9 @@ impl Inside {
         list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &raw const job.0, size_of::<HANDLE>())?;
         if cage.partner.is_none() {
             list.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &raw const NO_CHILDREN, size_of::<u32>())?;
+        }
+        if cage.blind {
+            list.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &raw const NO_WINDOWS, size_of::<u64>())?;
         }
         let mut start = STARTUPINFOEXW { lpAttributeList: list.list(), ..Default::default() };
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -179,17 +192,38 @@ impl Inside {
     }
 }
 
-/// The largest number of programs in it, and all of them end with still.
-fn job(most: u32) -> Result<Handle> {
+/// A group of programs that all end when the group is closed, with a largest number of them, if there is one.
+fn job(most: Option<u32>) -> Result<Handle> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    limits.BasicLimitInformation.ActiveProcessLimit = most;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if let Some(most) = most {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = most;
+    }
     // SAFETY: `limits` is what this kind of information is made of.
     unsafe {
         let job = Handle(CreateJobObjectW(None, PCWSTR::null())?);
         SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32)?;
         Ok(job)
     }
+}
+
+/// Takes away the containers, when still is removed.
+pub fn remove_all() {
+    for name in crate::whatsapp::Net::ALL.map(crate::whatsapp::Net::slug).into_iter().chain(["video", "page", "map"]) {
+        // SAFETY: the name outlives the call. One that was never made is no loss.
+        let _ = unsafe { DeleteAppContainerProfile(&HSTRING::from(format!("still.{name}"))) };
+    }
+}
+
+/// Makes every program this one starts from now on end with it, however it ends. The sign-in
+/// window's browser is several of them.
+pub fn take_children_along() -> Result<()> {
+    let job = job(None)?;
+    // SAFETY: both handles are open. This process keeps the job's until Windows closes it at the end.
+    unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess())? };
+    std::mem::forget(job);
+    Ok(())
 }
 
 /// Memory Windows made with `LocalAlloc`.
@@ -368,7 +402,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (cmd, curl) = (system("cmd.exe"), system("curl.exe"));
-        let bridge = |program| Cage { name: "test-bridge", program, partner: None, folder: Some(&inside), online: true };
+        let bridge = |program| Cage { name: "test-bridge", program, partner: None, folder: Some(&inside), online: true, blind: true };
         let shell = |words: &[&str]| run(bridge(&cmd), &[&["/d", "/c"], words].concat());
         assert_eq!(shell(&["type", inside.join("own").to_str().unwrap()]), (true, "mine".to_string()), "its own file must be readable");
         let written = shell(&["echo", "hi>", inside.join("new").to_str().unwrap()]);
@@ -377,6 +411,9 @@ mod tests {
         assert!(!other.0, "another file was readable: {other:?}");
         let child = shell(&["whoami.exe"]);
         assert!(!child.0, "another program started: {child:?}");
+        let clip = system("clip.exe");
+        let taken = run(bridge(&clip), &[]);
+        assert!(!taken.0, "the clipboard was within reach: {taken:?}");
         let page = inside.join("page");
         let web = run(bridge(&curl), &["-sS", "-o", page.to_str().unwrap(), "-w", "%{http_code}", "https://github.com/robots.txt"]);
         assert_eq!(web, (true, "200".to_string()), "names and port 443 must work");
@@ -397,7 +434,7 @@ mod tests {
         }
         let read = |mine: usize, theirs: usize| {
             let name = ["test-one", "test-two"][mine];
-            run(Cage { name, program: &cmd, partner: None, folder: Some(&folders[mine]), online: true }, &["/d", "/c", "type", folders[theirs].join("own").to_str().unwrap()])
+            run(Cage { name, program: &cmd, partner: None, folder: Some(&folders[mine]), online: true, blind: true }, &["/d", "/c", "type", folders[theirs].join("own").to_str().unwrap()])
         };
         assert!(read(0, 0).0 && read(1, 1).0);
         assert!(!read(0, 1).0 && !read(1, 0).0, "one network's folder was readable from another's sandbox");
@@ -408,7 +445,7 @@ mod tests {
     fn a_sealed_program_has_no_network_and_no_files() {
         let dir = crate::os::plain(crate::private::scratch("sealed").canonicalize().unwrap());
         std::fs::write(dir.join("secret"), "x").unwrap();
-        let sealed = |program: &str, args: &[&str]| run(Cage { name: "test-sealed", program: &system(program), partner: None, folder: None, online: false }, args);
+        let sealed = |program: &str, args: &[&str]| run(Cage { name: "test-sealed", program: &system(program), partner: None, folder: None, online: false, blind: false }, args);
         assert!(sealed("cmd.exe", &["/d", "/c", "echo", "hi"]).0, "programs run in it");
         assert!(!sealed("cmd.exe", &["/d", "/c", "type", dir.join("secret").to_str().unwrap()]).0, "a file was readable");
         let web = sealed("curl.exe", &["-sS", "--max-time", "5", "https://1.1.1.1/"]);

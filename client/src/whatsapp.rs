@@ -332,7 +332,7 @@ fn sandboxed(net: Net, mode: Mode, dir: &Path) -> Result<Command> {
     let program = os::beside(&format!("still-{}", net.slug()))?;
     let partner = if net == Net::SimpleX { Some(os::beside("simplex-chat")?) } else { None };
     let dir = os::plain(dir.canonicalize()?);
-    let cage = os::Cage { name: net.slug(), program: &program, partner: partner.as_deref(), folder: Some(&dir), online: true };
+    let cage = os::Cage { name: net.slug(), program: &program, partner: partner.as_deref(), folder: Some(&dir), online: true, blind: partner.is_none() };
     os::caged(&cage, &[mode.as_str().into(), dir.as_os_str().to_owned()])
 }
 
@@ -792,7 +792,7 @@ mod tests {
             "still",
         ]
         .map(Into::into);
-        let cage = os::Cage { name: "test-simplex", program: &chat, partner: Some(&chat), folder: Some(&inside), online: true };
+        let cage = os::Cage { name: "test-simplex", program: &chat, partner: Some(&chat), folder: Some(&inside), online: true, blind: false };
         let mut child = os::caged(&cage, &args)
             .unwrap()
             .env("HOME", &inside)
@@ -804,16 +804,19 @@ mod tests {
             .unwrap();
         // The key of its database, then the password of its socket. See scripts/simplex-chat.patch.
         child.stdin.take().unwrap().write_all(format!("{}\n{}\n", "ab".repeat(32), "cd".repeat(32)).as_bytes()).unwrap();
-        // Windows lets no other program reach the port, not even still. What the program says does not
-        // show that it listens, so there the bridge's own live test does.
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
+        let reached = || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok();
         let up = (0..90).any(|_| {
             std::thread::sleep(Duration::from_millis(500));
             if cfg!(target_os = "windows") {
+                // No other program can reach the port there, so its open files have to say that it runs.
                 return inside.join("chat_chat.db").exists() && child.try_wait().unwrap().is_none();
             }
-            let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
-            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+            reached()
         });
+        if cfg!(target_os = "windows") {
+            assert!(!(0..20).any(|_| (std::thread::sleep(Duration::from_millis(250)), reached()).1), "another program could reach SimpleX's port");
+        }
         drop(Stop(child));
         if !up {
             let logged = std::fs::read_to_string(&err_path).unwrap_or_default();

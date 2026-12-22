@@ -25,13 +25,8 @@ const SETTLED: Duration = Duration::from_millis(400);
 
 /// The keys held down, by what they do. On Windows, Control does what Command does on a Mac.
 fn held(state: ModifiersState) -> Mods {
-    let mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
-    if !cfg!(target_os = "windows") {
-        return mods;
-    }
-    // The right Alt key of many keyboards arrives as both, and types letters such as @.
-    let letters = mods.ctrl && mods.alt;
-    Mods { ctrl: false, alt: mods.alt && !letters, logo: mods.ctrl && !letters, shift: mods.shift }
+    let mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() }.without_alt_gr();
+    if cfg!(target_os = "windows") { Mods { ctrl: false, logo: mods.ctrl, ..mods } } else { mods }
 }
 
 /// How many of a screen's pixels one point is. Every place and size here is in points.
@@ -297,6 +292,9 @@ fn paint(
 enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
+    /// still was opened again while it was open.
+    #[cfg(target_os = "windows")]
+    Again,
 }
 
 /// The parts of the icon's menu that change.
@@ -411,6 +409,13 @@ pub fn run_menu(app: App) -> Result<()> {
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = proxy.send_event(UserEvent::Menu(event));
     })));
+    #[cfg(target_os = "windows")]
+    {
+        let proxy = event_loop.create_proxy();
+        crate::os::when_opened_again(move || {
+            let _ = proxy.send_event(UserEvent::Again);
+        });
+    }
     let mut app = app;
     app.look(false)?;
     let loose = app.setting("panel-loose")?.as_deref() == Some("yes");
@@ -1076,6 +1081,11 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                     self.tray = Some(icon);
                     #[cfg(target_os = "macos")]
                     shelf_host::wake_run_loop();
+                    // Windows hides a new icon, so the panel shows that still is here.
+                    #[cfg(target_os = "windows")]
+                    if let Err(err) = self.show(event_loop) {
+                        return self.stop(event_loop, err);
+                    }
                 }
                 Err(err) => return self.stop(event_loop, err),
             }
@@ -1132,6 +1142,8 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                 // macOS flips a check mark by itself, so set them all again.
                 done.and_then(|()| self.refresh_menu())
             }
+            #[cfg(target_os = "windows")]
+            UserEvent::Again => self.show(event_loop),
             // The pointer is on the icon, so the menu may open next.
             UserEvent::Tray(TrayIconEvent::Enter { .. }) => self.refresh_menu(),
             UserEvent::Tray(TrayIconEvent::Click { button: TrayButton::Left, button_state: MouseButtonState::Down, .. }) => {

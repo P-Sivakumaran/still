@@ -46,7 +46,13 @@ fn run() -> Result<ExitCode> {
     if let [_, flag, what] = &env::args().collect::<Vec<_>>()[..]
         && flag == "--helper"
     {
-        return Ok(if still_chat::helper::serve(what).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        still_chat::helper::serve(what)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    #[cfg(target_os = "windows")]
+    if env::args().nth(1).is_some_and(|flag| flag == "--remove-sandboxes") {
+        os::jail::remove_all();
+        return Ok(ExitCode::SUCCESS);
     }
     let args = Args::parse()?;
     if let Some(dir) = &args.brand {
@@ -154,6 +160,11 @@ fn run() -> Result<ExitCode> {
     }
     let app_flags = 1 + usize::from(args.window) + usize::from(args.shelf) + 2 * usize::from(args.theme.is_some());
     if args.demo || env::args().len() == app_flags {
+        // A Mac opens an app only once by itself.
+        #[cfg(target_os = "windows")]
+        if !args.demo && in_app() && os::already_open() {
+            return Ok(ExitCode::SUCCESS);
+        }
         let mut app = App::new(if args.demo { demo::store(if args.picture.is_some() { 8 } else { 100 }, 40)? } else { private::open_store()? })?;
         if let Some(name) = &args.theme
             && !app.wear(name)

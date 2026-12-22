@@ -75,6 +75,8 @@ pub struct Cage<'a> {
     /// The one folder it may read and write.
     pub folder: Option<&'a Path>,
     pub online: bool,
+    /// It can't see the screen or the clipboard, for a program that starts without them. On a Mac nothing in the sandbox can.
+    pub blind: bool,
 }
 
 /// A process that ends when this is dropped.

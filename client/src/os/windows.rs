@@ -282,7 +282,7 @@ fn number(unread: i64) -> image::RgbaImage {
 
 /// The helper that draws maps. It needs the network, and nothing else.
 pub fn map_helper(exe: &Path) -> Result<Command> {
-    caged(&super::Cage { name: "map", program: exe, partner: None, folder: None, online: true }, &["--helper".into(), "map".into()])
+    caged(&super::Cage { name: "map", program: exe, partner: None, folder: None, online: true, blind: false }, &["--helper".into(), "map".into()])
 }
 
 /// A file with these bytes that deletes itself when the last program using it ends, even after a crash.
@@ -339,23 +339,84 @@ fn shim_path(shim: &str) -> Option<PathBuf> {
 
 pub const NO_MICROPHONE: &str = "still cannot record. Check Microphone in Settings, Privacy & security";
 
-/// What ffmpeg needs to hear the microphone. It has to be named, so ffmpeg is asked what there is.
+/// What ffmpeg needs to hear the microphone. It has to be named, so ffmpeg is asked what there is,
+/// and the one that Windows uses by default is taken.
 pub fn microphone(ffmpeg: &Path) -> Result<Vec<String>> {
     let listed = super::quiet(ffmpeg)
         .args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output()?;
-    let name = first_microphone(&String::from_utf8_lossy(&listed.stderr)).context("still found no microphone")?;
+    let name = pick_microphone(&String::from_utf8_lossy(&listed.stderr), default_microphone().as_deref()).context("still found no microphone")?;
     Ok(["-f", "dshow", "-i", &format!("audio={name}")].map(str::to_string).to_vec())
 }
 
-/// ffmpeg prints a name, and then another one that has no letters it could trip over.
-fn first_microphone(listed: &str) -> Option<String> {
+/// The number of the microphone Windows uses by default.
+fn default_microphone() -> Option<String> {
+    use windows::Win32::Media::Audio::{eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
+    // SAFETY: used on this thread only, and the text is read before it is freed.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let name = devices.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?.GetId().ok()?;
+        let text = name.to_string().ok();
+        CoTaskMemFree(Some(name.0.cast()));
+        // `{0.0.1.00000000}.{the number}`
+        Some(text?.rsplit_once('.')?.1.to_string())
+    }
+}
+
+/// ffmpeg prints a name, and then another one that has no letters it could trip over. That one ends in the device's number.
+fn pick_microphone(listed: &str, wanted: Option<&str>) -> Option<String> {
     let quoted = |line: &str| Some(line.split_once('"')?.1.rsplit_once('"')?.0.to_string());
-    let mut lines = listed.lines().skip_while(|line| !line.trim_end().ends_with("(audio)"));
-    let name = quoted(lines.next()?)?;
-    lines.next().filter(|line| line.contains("Alternative name")).and_then(quoted).or(Some(name))
+    let mut lines = listed.lines().peekable();
+    let mut found = Vec::new();
+    while let Some(line) = lines.next() {
+        if line.trim_end().ends_with("(audio)")
+            && let Some(name) = quoted(line)
+        {
+            found.push(lines.next_if(|next| next.contains("Alternative name")).and_then(quoted).unwrap_or(name));
+        }
+    }
+    let wanted = wanted.map(str::to_ascii_lowercase);
+    let at = wanted.and_then(|wanted| found.iter().position(|name| name.to_ascii_lowercase().contains(&wanted))).unwrap_or(0);
+    (at < found.len()).then(|| found.swap_remove(at))
+}
+
+/// Set while still is in the tray, and rung by a second copy.
+const OPEN: PCWSTR = w!("Local\\still-app");
+static BELL: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+
+/// Whether still is already in the tray. That one is asked to show itself, because two would share one login.
+pub fn already_open() -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    // SAFETY: the name is a constant, and the handle stays open until this process ends.
+    unsafe {
+        let Ok(bell) = CreateEventW(None, false, false, OPEN) else { return false };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = SetEvent(bell);
+            return true;
+        }
+        let _ = BELL.set(bell.0 as isize);
+    }
+    false
+}
+
+/// Calls `show` each time someone opens still again.
+pub fn when_opened_again(show: impl Fn() + Send + 'static) {
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    let Some(bell) = BELL.get().copied() else { return };
+    std::thread::spawn(move || {
+        loop {
+            // SAFETY: the handle is never closed.
+            if unsafe { WaitForSingleObject(HANDLE(bell as *mut _), INFINITE) }.0 != 0 {
+                return;
+            }
+            show();
+        }
+    });
 }
 
 /// How `end_recording` reaches ffmpeg.
@@ -404,12 +465,15 @@ mod tests {
     }
 
     #[test]
-    fn the_first_microphone_is_found_in_what_ffmpeg_prints() {
+    fn the_microphone_is_found_in_what_ffmpeg_prints() {
         let listed = "[dshow @ 1] \"OBS Camera\" (video)\n[dshow @ 1]   Alternative name \"@device_sw_1\"\n\
-            [dshow @ 1] \"Microphone (USB \"Pro\")\" (audio)\n[dshow @ 1]   Alternative name \"@device_cm_{33D9A762}\\wave_{A}\"\ndummy: Immediate exit requested";
-        assert_eq!(first_microphone(listed).unwrap(), r"@device_cm_{33D9A762}\wave_{A}");
-        assert_eq!(first_microphone("[dshow @ 1] \"Mic\" (audio)").unwrap(), "Mic");
-        assert_eq!(first_microphone("[dshow @ 1] \"OBS Camera\" (video)"), None);
+            [dshow @ 1] \"Microphone (USB \"Pro\")\" (audio)\n[dshow @ 1]   Alternative name \"@device_cm_{33D9A762}\\wave_{A}\"\n\
+            [dshow @ 1] \"Headset\" (audio)\n[dshow @ 1]   Alternative name \"@device_cm_{33D9A762}\\wave_{B}\"\ndummy: Immediate exit requested";
+        assert_eq!(pick_microphone(listed, None).unwrap(), r"@device_cm_{33D9A762}\wave_{A}");
+        assert_eq!(pick_microphone(listed, Some("{b}")).unwrap(), r"@device_cm_{33D9A762}\wave_{B}");
+        assert_eq!(pick_microphone(listed, Some("{gone}")).unwrap(), r"@device_cm_{33D9A762}\wave_{A}");
+        assert_eq!(pick_microphone("[dshow @ 1] \"Mic\" (audio)", None).unwrap(), "Mic");
+        assert_eq!(pick_microphone("[dshow @ 1] \"OBS Camera\" (video)", None), None);
     }
 
     #[test]

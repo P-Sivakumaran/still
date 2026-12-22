@@ -283,6 +283,7 @@ pub fn run_app(mut app: App) -> Result<()> {
             continue;
         }
         // A fast wheel sends many events. They are handled together and drawn once.
+        let mut typed = Vec::new();
         while crossterm::event::poll(Duration::ZERO)? {
             dirty = true;
             match crossterm::event::read()? {
@@ -292,10 +293,12 @@ pub fn run_app(mut app: App) -> Result<()> {
                         alt: key.modifiers.contains(KeyModifiers::ALT),
                         logo: key.modifiers.contains(KeyModifiers::SUPER),
                         shift: key.modifiers.contains(KeyModifiers::SHIFT),
-                    };
-                    if let Some(named) = named_key(key.code)
-                        && app.key(named, mods)?
-                    {
+                    }
+                    .without_alt_gr();
+                    let Some(named) = named_key(key.code) else { continue };
+                    if cfg!(target_os = "windows") && !mods.ctrl && !mods.alt && matches!(named, input::Key::Char(_) | input::Key::Space | input::Key::Enter | input::Key::Tab) {
+                        typed.push((named, mods));
+                    } else if letters(&mut app, &mut typed)? || app.key(named, mods)? {
                         return Ok(());
                     }
                 }
@@ -316,7 +319,32 @@ pub fn run_app(mut app: App) -> Result<()> {
                 _ => {}
             }
         }
+        if letters(&mut app, &mut typed)? {
+            return Ok(());
+        }
     }
+}
+
+/// Windows gives a terminal program pasted text as keys, and Enter among them would send it half
+/// done. More of them at once than a hand can type is a paste. Returns true when still should close.
+fn letters(app: &mut App, typed: &mut Vec<(input::Key, input::Mods)>) -> Result<bool> {
+    let keys = std::mem::take(typed);
+    if keys.len() > 4 {
+        let letter = |key: &input::Key| match key {
+            input::Key::Char(c) => *c,
+            input::Key::Enter => '\n',
+            input::Key::Tab => '\t',
+            _ => ' ',
+        };
+        app.paste(&keys.iter().map(|(key, _)| letter(key)).collect::<String>());
+        return Ok(false);
+    }
+    for (key, mods) in keys {
+        if app.key(key, mods)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn run_body(mut screen: Screen, mut feed: Feed) -> Result<()> {
