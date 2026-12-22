@@ -129,6 +129,8 @@ catch {
     Write-Output "still: $_"
     # Whoever asked from the app was closed only if the new copy was complete.
     if ($App -and !(Get-Process -Id $App -ErrorAction SilentlyContinue) -and (Test-Path $shortcut)) { Start-Process $shortcut }
+    # Opened from File Explorer, the window would close before anyone could read that.
+    if (!$App -and !$env:GITHUB_ACTIONS) { Read-Host 'Press enter to close' | Out-Null }
     exit 1
 }
 finally { if ($Update) { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null } }
