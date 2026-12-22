@@ -2,10 +2,11 @@
 # The Messenger bridge passes its tests, and does not mark read, show typing, accept requests, or go online for others.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/scripts/nets.sh"
 (cd "$root/bridges/meta" && go vet ./... && go test -count=1 ./...)
 (cd "$root/bridges/messenger" && go vet ./... && go test -race -count=1 ./...)
 "$root/scripts/build-bridge.sh"
-symbols=$(go tool nm "$root/client/target/debug/still-messenger")
+symbols=$(go tool nm "$root/client/target/debug/still-messenger$EXE")
 echo "$symbols" | grep -q 'messagix.(\*Client).Connect' || { echo "symbol table is missing, so this proves nothing"; exit 1; }
 if echo "$symbols" | grep -E 'socket\.\(\*(ThreadMarkReadTask|UpdatePresenceTask)\)|whatsmeow\.\(\*Client\)\.(MarkRead|SendPresence|SendChatPresence)$'; then
   echo "the bridge can mark read or show you online"; exit 1
