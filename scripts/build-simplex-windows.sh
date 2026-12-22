@@ -47,8 +47,8 @@ echo "still: compiling simplex-chat"
 (cd "$work" && "$cabal" update)
 rm -rf dist-newstyle/src
 "$cabal" build -j exe:simplex-chat
-made=$("$cabal" list-bin exe:simplex-chat | tail -n 1 | tr -d '\r')
-cp "$(cygpath -u "$made")" "$bin/simplex-chat.exe"
+# Asking cabal where it is would make it fetch the sources again.
+cp "$(find dist-newstyle/build -name simplex-chat.exe -type f | head -n 1)" "$bin/simplex-chat.exe"
 strip "$bin/simplex-chat.exe"
 echo "it needs:"
 objdump -p "$bin/simplex-chat.exe" | grep 'DLL Name' | sort -u

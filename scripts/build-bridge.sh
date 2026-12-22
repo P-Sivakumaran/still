@@ -5,6 +5,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/client/target/${1:-debug}"
 mkdir -p "$out"
 . "$root/scripts/nets.sh"
+# The Windows download is large, so what only a debugger reads stays out of it.
+strip=
+if [ -n "$EXE" ] && [ "${1:-}" = release ]; then strip="-s -w"; fi
 for net in $NETS; do
   cd "$root/bridges/$net"
   # still/... modules are folders here, not downloads, so they alone have no checksum.
@@ -24,14 +27,14 @@ for net in $NETS; do
       else
         export CGO_LDFLAGS="-L$cache -lc++ -framework CoreFoundation -framework Security -framework SystemConfiguration"
       fi
-      go build -mod=readonly -trimpath -o "$out/still-$net$EXE" .
+      go build -mod=readonly -trimpath -ldflags="$strip" -o "$out/still-$net$EXE" .
     )
   else
     if [ "$net" = simplex ]; then
       "$root/scripts/build-simplex.sh"
       cp "$root/client/target/simplex/bin/simplex-chat$EXE" "$out/simplex-chat$EXE"
     fi
-    CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$out/still-$net$EXE" .
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="$strip" -o "$out/still-$net$EXE" .
   fi
   echo "built $out/still-$net"
 done
