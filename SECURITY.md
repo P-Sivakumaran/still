@@ -69,7 +69,7 @@ There are no notification banners, because macOS stores their text outside still
 - **The program listens on a port while still is open.** Only this Mac can reach it, and it asks for a password that is new each time still connects. The published program asks for none, so still adds that in `scripts/simplex-chat.patch`, and refuses to use a copy without it.
 - **Deleting a SimpleX chat in still leaves that program's copy.** Unlinking SimpleX deletes its messages, contacts, and profile.
 - **Unlinking can't be undone, and nobody is told.** The people you talk to there need a new invitation.
-- **Only text with one person is shown.** Groups, files, reactions, edits, and deletes are not handled yet.
+- **Only text with one person is shown.** Groups, files, reactions, and edits are not handled yet, and still can't delete for the other person. What they delete, and what disappears, goes from still. SimpleX's own file can keep a copy of a disappearing message until you unlink.
 
 ## Instagram and Messenger
 

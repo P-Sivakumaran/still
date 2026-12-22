@@ -17,7 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - run: brew install ffmpeg
-      - run: cargo test --locked --manifest-path client/Cargo.toml
+      # The one test that needs SimpleX's program runs below, where it is built.
+      - run: cargo test --locked --manifest-path client/Cargo.toml -- --skip simplex_chat_listens
 
   bridges:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
@@ -57,6 +58,7 @@ jobs:
         env:
           STILL_SIMPLEX_NET: "1"
         run: cd bridges/simplex && CGO_ENABLED=0 go test -count=1 -timeout 600s -run TestLive .
+      - run: cargo test --locked --manifest-path client/Cargo.toml --lib simplex_chat_listens
       - run: scripts/verify-bridge-build.sh
       - run: scripts/verify-instagram-build.sh
       - run: scripts/verify-messenger-build.sh

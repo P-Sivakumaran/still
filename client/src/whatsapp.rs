@@ -792,7 +792,15 @@ mod tests {
             denied.status
         );
         assert!(!run("/bin/cat", "/bin/echo", "/bin/cat", &[dir.join("secret").to_str().unwrap()]), "another file was readable");
+    }
 
+    /// Needs the program itself, so the workflow runs this where it is built.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn simplex_chat_listens_inside_its_sandbox() {
+        let dir = private::scratch("simplex-chat").canonicalize().unwrap();
+        let inside = dir.join("inside");
+        std::fs::create_dir(&inside).unwrap();
         let chat = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/simplex/bin/simplex-chat");
         assert!(chat.exists(), "run scripts/build-simplex.sh");
         let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -824,10 +832,13 @@ mod tests {
             .env("HOME", &inside)
             .env("TMPDIR", &inside)
             .current_dir(&inside)
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::from(err_file))
             .spawn()
             .unwrap();
+        // The key of its database, then the password of its socket. See scripts/simplex-chat.patch.
+        child.stdin.take().unwrap().write_all(format!("{}\n{}\n", "ab".repeat(32), "cd".repeat(32)).as_bytes()).unwrap();
         let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
         let up = (0..90).any(|_| {
             std::thread::sleep(Duration::from_millis(500));
@@ -840,6 +851,8 @@ mod tests {
             let tail = logged.chars().rev().take(800).collect::<String>().chars().rev().collect::<String>();
             panic!("simplex-chat did not listen on localhost inside the sandbox\n{tail}");
         }
+        assert!(!std::fs::read(inside.join("chat_chat.db")).unwrap().starts_with(b"SQLite format 3"), "its file is not encrypted");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
