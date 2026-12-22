@@ -153,6 +153,19 @@ pub fn open_place(lat: f64, lon: f64) -> Result<()> {
     open(&format!("https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lon:.6}#map=17/{lat:.6}/{lon:.6}")).context("the browser did not open")
 }
 
+/// Where saved files go. People move this folder to another drive.
+pub fn downloads() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // SAFETY: the text is read before it is freed.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, HANDLE::default()).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text.map(PathBuf::from)
+    }
+}
+
 /// Shows a file in File Explorer. It is not opened.
 pub fn show(path: &Path) {
     // Explorer reads its own quotes, so they are not added for it.

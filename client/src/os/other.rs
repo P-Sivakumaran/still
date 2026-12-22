@@ -44,6 +44,10 @@ pub fn open_place(_: f64, _: f64) -> Result<()> {
     bail!(NEEDS)
 }
 
+pub fn downloads() -> Option<PathBuf> {
+    None
+}
+
 pub fn show(_: &Path) {}
 
 pub fn mark_from_outside(_: &Path) -> Result<()> {
