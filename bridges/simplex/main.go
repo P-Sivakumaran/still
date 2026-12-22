@@ -197,6 +197,8 @@ func forget(dir string) {
 	for _, name := range []string{"invite", "chat.log"} {
 		_ = os.Remove(filepath.Join(dir, name))
 	}
+	// Only on Windows, and empty. See start_windows.go.
+	_ = os.RemoveAll(filepath.Join(dir, "AppData"))
 	matches, _ := filepath.Glob(filepath.Join(dir, "chat_*.db*"))
 	for _, name := range matches {
 		_ = os.Remove(name)
