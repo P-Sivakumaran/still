@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -73,7 +74,9 @@ func OpenDB(path, key string) (*sql.DB, error) {
 	query := url.Values{"vfs": {"adiantum"}, "_txlock": {"immediate"}, "_pragma": {
 		"hexkey('" + key + "')", "busy_timeout(10000)", "foreign_keys(1)", "temp_store(memory)", "secure_delete(1)",
 	}}
-	return sql.Open("sqlite3", (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String())
+	// SQLite wants file:C:/folder/file on Windows, and a plain path escapes the drive and the slashes wrongly.
+	escaped := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
+	return sql.Open("sqlite3", (&url.URL{Scheme: "file", Opaque: escaped, RawQuery: query.Encode()}).String())
 }
 
 var output sync.Mutex

@@ -129,7 +129,7 @@ func TestFlagsLeaveReceiptsAlone(t *testing.T) {
 			t.Fatal(joined)
 		}
 	}
-	if !strings.Contains(joined, "--mute") || !strings.Contains(joined, "--database /tmp/d/chat") {
+	if !strings.Contains(joined, "--mute") || !strings.Contains(joined, "--database "+filepath.Join("/tmp/d", "chat")) {
 		t.Fatal(joined)
 	}
 }
@@ -175,7 +175,7 @@ func TestCommandRoundTrip(t *testing.T) {
 }
 
 func TestLiveChatAnswers(t *testing.T) {
-	bin, err := filepath.Abs(filepath.Join("..", "..", "client", "target", "simplex", "bin", "simplex-chat"))
+	bin, err := filepath.Abs(filepath.Join("..", "..", "client", "target", "simplex", "bin", "simplex-chat"+suffix))
 	if err != nil {
 		t.Fatal(err)
 	}

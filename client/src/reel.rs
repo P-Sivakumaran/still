@@ -1,17 +1,18 @@
 //! Photos, gifs, stickers, and videos as frames small enough to sit in a chat.
 //! Pictures are decoded here, in Rust. A video goes through ffmpeg in a sandbox.
 
-use crate::{preview, voice};
+use crate::os::{self, Stop};
+use crate::preview;
 use anyhow::{bail, Context, Result};
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, Limits, RgbImage, RgbaImage};
-use std::io::{BufRead, BufReader, Cursor, Read, Seek, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Cursor, Read};
+use std::process::{ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const SANDBOX: &str = include_str!("reel.sb");
 /// The largest video frame. A smaller video keeps its size.
 const FILM: (u32, u32) = (960, 720);
 /// The largest still. It fills the box in a chat on a Retina screen.
@@ -167,15 +168,6 @@ impl Film {
     }
 }
 
-struct Stop(Child);
-
-impl Drop for Stop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn film_scale() -> String {
     let (w, h) = FILM;
     format!("fps={FILM_FPS},scale='min({w},iw)':'min({h},ih)':force_original_aspect_ratio=decrease")
@@ -189,8 +181,7 @@ fn is_avi(bytes: &[u8]) -> bool {
     bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI ")
 }
 
-/// ffmpeg, sandboxed, writing PPM pictures. The video is in a file that already has no name, so
-/// nothing is left behind, even after a crash.
+/// ffmpeg, sandboxed, writing PPM pictures. No file is left behind, even after a crash.
 fn ffmpeg(bytes: &[u8], before: &[&str], after: &[&str]) -> Result<Stop> {
     let format = if bytes.get(4..8) == Some(b"ftyp") {
         "mov"
@@ -201,27 +192,17 @@ fn ffmpeg(bytes: &[u8], before: &[&str], after: &[&str]) -> Result<Stop> {
     } else {
         bail!("still cannot show this kind of video");
     };
-    if !cfg!(target_os = "macos") {
-        bail!("videos play on macOS, where still can sandbox ffmpeg");
-    }
-    let exe = voice::tool("ffmpeg", "still needs ffmpeg to show this")?.canonicalize()?;
-    let path = voice::private_file("still-film")?;
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(&path);
-    std::fs::remove_file(&path)?;
-    let mut file = file?;
-    file.write_all(bytes)?;
-    file.rewind()?;
-    let child = Command::new("/usr/bin/sandbox-exec")
-        .args(["-D", &format!("EXE={}", exe.display()), "-p", SANDBOX])
-        .arg(&exe)
-        .args(["-hide_banner", "-loglevel", "quiet", "-protocol_whitelist", "fd"])
-        .args(before)
-        .args(["-f", format, "-fd", "0", "-i", "fd:", "-an", "-sn", "-dn"])
-        .args(after)
-        .args(["-f", "image2pipe", "-c:v", "ppm", "-"])
-        .env_clear()
-        .current_dir("/")
-        .stdin(file)
+    let exe = os::tool("ffmpeg").context("still needs ffmpeg to show this")?;
+    let args: Vec<OsString> = ["-hide_banner", "-loglevel", "quiet", "-protocol_whitelist", "fd"]
+        .iter()
+        .chain(before)
+        .chain(&["-f", format, "-fd", "0", "-i", "fd:", "-an", "-sn", "-dn"])
+        .chain(after)
+        .chain(&["-f", "image2pipe", "-c:v", "ppm", "-"])
+        .map(OsString::from)
+        .collect();
+    let child = os::caged(&os::Cage { name: "video", program: &exe, partner: None, folder: None, online: false }, &args)?
+        .stdin(os::nameless("still-film", bytes)?)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -277,9 +258,9 @@ mod tests {
 
     #[test]
     fn a_video_is_read_inside_the_sandbox() {
-        let Ok(tool) = voice::tool("ffmpeg", "") else { return };
-        let path = voice::private_file("still-test").unwrap();
-        let made = Command::new(tool)
+        let Some(tool) = os::tool("ffmpeg") else { return };
+        let path = crate::voice::private_file("still-test").unwrap();
+        let made = os::quiet(tool)
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=640x360:d=1", "-pix_fmt", "yuv420p", "-f", "mp4"])
             .arg(&path)
             .stdin(Stdio::null())
@@ -300,15 +281,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(frames > 5 && film.frame.unwrap().dimensions() == (640, 360), "{frames} frames");
-        // What ffmpeg may not do, tried with another program in the same sandbox.
-        let secret = voice::private_file("still-secret").unwrap();
-        let cat = |path: &std::path::Path| {
-            let mut command = Command::new("/usr/bin/sandbox-exec");
-            command.args(["-D", "EXE=/bin/cat", "-p", SANDBOX, "/bin/cat"]).arg(path).stdout(Stdio::null()).stderr(Stdio::null());
-            command.status().unwrap().success()
-        };
-        assert!(cat("/System/Library/CoreServices/SystemVersion.plist".as_ref()), "programs run in it");
-        assert!(!cat(&secret), "the sandbox opens no file of the person's");
-        std::fs::remove_file(secret).unwrap();
+        // What ffmpeg may not do, tried with another program in the same sandbox. Windows has its own test.
+        #[cfg(target_os = "macos")]
+        {
+            let secret = crate::voice::private_file("still-secret").unwrap();
+            let cat = |path: &std::path::Path| {
+                let cage = os::Cage { name: "video", program: "/bin/cat".as_ref(), partner: None, folder: None, online: false };
+                let mut command = os::caged(&cage, &[path.into()]).unwrap();
+                command.stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()
+            };
+            assert!(cat("/System/Library/CoreServices/SystemVersion.plist".as_ref()), "programs run in it");
+            assert!(!cat(&secret), "the sandbox opens no file of the person's");
+            std::fs::remove_file(secret).unwrap();
+        }
     }
 }

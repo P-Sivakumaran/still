@@ -1,6 +1,7 @@
 //! Character cells become pixels: the 8 by 16 Unifont bitmap font, color emoji, and real photos.
 
 use crate::app::{average, App, VISUAL};
+use crate::os::{draw_emoji, Emoji};
 use crate::theme;
 use anyhow::Result;
 use image::{Rgb, RgbImage};
@@ -13,8 +14,6 @@ use unicode_width::UnicodeWidthStr;
 
 pub const CELL_W: u32 = 8;
 pub const CELL_H: u32 = 16;
-/// A 16 by 16 emoji, as color and coverage.
-type Emoji = [[u8; 4]; 256];
 
 const EYE: [&str; 16] = [
     "................",
@@ -176,31 +175,4 @@ fn paint(image: &mut RgbImage, left: u32, top: u32, symbol: &str, wide: u16, fg:
 fn emoji(symbol: &str) -> Option<Emoji> {
     thread_local!(static DRAWN: RefCell<HashMap<String, Option<Emoji>>> = RefCell::default());
     DRAWN.with_borrow_mut(|drawn| *drawn.entry(symbol.to_string()).or_insert_with(|| draw_emoji(symbol)))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn draw_emoji(_: &str) -> Option<Emoji> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn draw_emoji(symbol: &str) -> Option<Emoji> {
-    use objc2_core_foundation::{CFAttributedString, CFDictionary, CFString, CFType};
-    use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
-    use objc2_core_text::{kCTFontAttributeName, CTFont, CTLine};
-    let mut pixels: Emoji = [[0; 4]; 256];
-    // SAFETY: the bitmap is 16 rows of 64 bytes, which is what `pixels` holds, and it outlives the context.
-    unsafe {
-        let font = CTFont::with_name(&CFString::from_static_str("Apple Color Emoji"), 13.0, std::ptr::null());
-        let font: &CFType = font.as_ref();
-        let attributes = CFDictionary::<CFString, CFType>::from_slices(&[kCTFontAttributeName], &[font]);
-        let text = CFAttributedString::new(None, Some(&CFString::from_str(symbol)), Some(attributes.as_opaque()))?;
-        let line = CTLine::with_attributed_string(&text);
-        let space = CGColorSpace::new_device_rgb()?;
-        let context =
-            CGBitmapContextCreate(pixels.as_mut_ptr().cast(), 16, 16, 8, 64, Some(&space), CGImageAlphaInfo::PremultipliedLast.0)?;
-        CGContext::set_text_position(Some(&context), 0.0, 2.5);
-        line.draw(&context);
-    }
-    pixels.iter().any(|pixel| pixel[3] > 0).then_some(pixels)
 }

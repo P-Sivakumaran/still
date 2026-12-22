@@ -1,6 +1,6 @@
-//! Files that leave or enter this Mac, always because someone asked.
+//! Files that leave or enter this computer, always because someone asked.
 
-use crate::preview;
+use crate::{os, preview};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const MOST: u64 = 30 * 1024 * 1024;
 
@@ -86,14 +85,14 @@ pub fn downloads() -> PathBuf {
     std::env::home_dir().unwrap_or_default().join("Downloads")
 }
 
-/// Saves a stranger's file under a harmless name. An existing file is never replaced. macOS is
-/// told it came from outside, so it checks a program before it runs. Nothing is opened.
+/// Saves a stranger's file under a harmless name. An existing file is never replaced. The system
+/// is told it came from outside, so it checks a program before it runs. Nothing is opened.
 pub fn keep(folder: &Path, wanted: &str, bytes: &[u8]) -> Result<PathBuf> {
     let clean: String = wanted.chars().filter(|c| c.is_alphanumeric() || " ._-()".contains(*c)).collect();
     let clean = clean.trim_matches(['.', ' ']);
     // The end is kept, because it says what kind of file this is.
     let clean: String = clean.chars().skip(clean.chars().count().saturating_sub(80)).collect();
-    let clean = if clean.is_empty() { "file".to_string() } else { clean };
+    let clean = os::harmless(if clean.is_empty() { "file".to_string() } else { clean });
     for n in 0..1000 {
         let path = folder.join(if n == 0 { clean.clone() } else { format!("{n} {clean}") });
         let mut options = fs::OpenOptions::new();
@@ -106,12 +105,10 @@ pub fn keep(folder: &Path, wanted: &str, bytes: &[u8]) -> Result<PathBuf> {
             Err(err) => return Err(err.into()),
         };
         // Marked while still empty, so the content is never there without the mark.
-        if cfg!(target_os = "macos") {
-            let mark = Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", "0083;00000000;still;"]).arg(&path).status();
-            if !mark.is_ok_and(|status| status.success()) {
-                let _ = fs::remove_file(&path);
-                bail!("macOS would not mark the file as downloaded");
-            }
+        if let Err(err) = os::mark_from_outside(&path) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(err);
         }
         file.write_all(bytes)?;
         return Ok(path);
@@ -120,18 +117,7 @@ pub fn keep(folder: &Path, wanted: &str, bytes: &[u8]) -> Result<PathBuf> {
 }
 
 #[cfg(not(test))]
-pub fn copy(text: &str) -> Result<()> {
-    let mut child = Command::new("/usr/bin/pbcopy").env("LC_CTYPE", "UTF-8").stdin(std::process::Stdio::piped()).spawn()?;
-    child.stdin.take().context("pbcopy")?.write_all(text.as_bytes())?;
-    child.wait()?;
-    Ok(())
-}
-
-#[cfg(not(test))]
-pub fn pasted() -> Result<String> {
-    let out = Command::new("/usr/bin/pbpaste").env("LC_CTYPE", "UTF-8").output()?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
+pub use crate::os::{copy, pasted};
 
 // Tests have a clipboard of their own, so they leave yours alone.
 #[cfg(test)]
@@ -161,10 +147,7 @@ mod tests {
         assert_eq!(fs::read(&first).unwrap(), b"x");
         assert_eq!(keep(&dir, "\u{202e}/\n", b"z").unwrap(), dir.join("file"));
         assert!(keep(&dir, &"a".repeat(300), b"z").is_ok());
-        if cfg!(target_os = "macos") {
-            let mark = Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(&first).output().unwrap();
-            assert!(String::from_utf8_lossy(&mark.stdout).contains("still"));
-        }
+        assert!(os::is_marked(&first));
         fs::remove_dir_all(dir).unwrap();
     }
 

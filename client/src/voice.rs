@@ -1,11 +1,12 @@
 //! A voice note is recorded here, and a voice note, song, or video is played here.
 //! The file stays private. It is not saved to Downloads and nothing else is asked to open it.
 
+use crate::os;
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct Speaker {
@@ -49,7 +50,7 @@ impl Speaker {
         if self.held {
             return Ok(());
         }
-        let started = tool("ffplay", "still cannot play this here").and_then(|bin| self.run(&bin, bytes));
+        let started = os::tool("ffplay").context("still needs ffmpeg to play this").and_then(|bin| self.run(&bin, bytes));
         if started.is_err() {
             // Nothing of the message may stay on disk.
             self.stop();
@@ -60,7 +61,7 @@ impl Speaker {
     fn run(&mut self, bin: &Path, bytes: &[u8]) -> Result<()> {
         let path = self.path.insert(private_file("still-sound")?);
         fs::write(&*path, bytes)?;
-        let child = Command::new(bin).args(["-autoexit", "-loglevel", "error", "-nodisp", "-vn"]).arg(&*path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        let child = os::quiet(bin).args(["-autoexit", "-loglevel", "error", "-nodisp", "-vn"]).arg(&*path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         self.child = Some(child.context("still cannot play this here")?);
         Ok(())
     }
@@ -79,11 +80,11 @@ impl Speaker {
     pub fn stop(&mut self) {
         self.live = false;
         if let Some(mut child) = self.child.take() {
-            let _ = Command::new("/bin/kill").args(["-KILL", &child.id().to_string()]).status();
+            let _ = child.kill();
             let _ = child.wait();
         }
         if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
+            let _ = os::remove(&path);
         }
     }
 }
@@ -102,37 +103,38 @@ pub struct Recording {
 
 impl Recording {
     pub fn start() -> Result<Self> {
-        Self::from(&["-f", "avfoundation", "-i", ":0"])
+        let bin = os::tool("ffmpeg").context("still needs ffmpeg to record")?;
+        let input = os::microphone(&bin)?;
+        Self::from(&bin, &input.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Records from an ffmpeg input. Tests use one that is not the microphone.
-    fn from(input: &[&str]) -> Result<Self> {
-        let bin = tool("ffmpeg", "still needs ffmpeg to record")?;
+    fn from(bin: &Path, input: &[&str]) -> Result<Self> {
         let path = private_file("still-voice")?;
-        let child = Command::new(bin)
+        let child = os::quiet(bin)
             .args(["-hide_banner", "-loglevel", "error"])
             .args(input)
             // The file has no extension, so the format is named here.
             .args(["-t", "180", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", "-f", "ogg", "-y"])
             .arg(&path)
-            .stdin(Stdio::null())
+            .stdin(os::recording_input())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("still cannot record on this Mac");
+            .context(concat!("still cannot record on this ", crate::word!(computer)));
         let mut recording = Self { child: None, path, started: Instant::now() };
         let child = recording.child.insert(child?);
         // A refused microphone ends ffmpeg at once. Saying so beats an empty note later.
         std::thread::sleep(Duration::from_millis(300));
         if child.try_wait()?.is_some_and(|status| !status.success()) {
-            bail!("still cannot record. Check Microphone in System Settings, Privacy");
+            bail!(os::NO_MICROPHONE);
         }
         Ok(recording)
     }
 
     pub fn stop(mut self) -> Result<(Vec<u8>, u32)> {
         let mut child = self.child.take().context("the recording already ended")?;
-        let _ = Command::new("/bin/kill").args(["-INT", &child.id().to_string()]).status();
+        os::end_recording(&mut child);
         let waited = Instant::now();
         loop {
             if child.try_wait()?.is_some() {
@@ -157,10 +159,10 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = Command::new("/bin/kill").args(["-KILL", &child.id().to_string()]).status();
+            let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = fs::remove_file(&self.path);
+        let _ = os::remove(&self.path);
     }
 }
 
@@ -175,19 +177,6 @@ pub(crate) fn private_file(prefix: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(crate) fn tool(name: &str, missing: &str) -> Result<PathBuf> {
-    for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let path = Path::new(dir).join(name);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    if Command::new(name).arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success()) {
-        return Ok(PathBuf::from(name));
-    }
-    bail!("{missing}");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,7 +188,8 @@ mod tests {
         let path = speaker.path.clone().expect("a failed start still knows its file");
         speaker.stop();
         assert!(!path.exists());
-        speaker.run(Path::new("/usr/bin/true"), b"secret").unwrap();
+        // Any program that ends by itself will do. This one doesn't know the options, and says so.
+        speaker.run(&std::env::current_exe().unwrap(), b"secret").unwrap();
         let (path, began) = (speaker.path.clone().unwrap(), Instant::now());
         while !speaker.finished() {
             assert!(began.elapsed() < Duration::from_secs(10));
@@ -210,13 +200,11 @@ mod tests {
 
     #[test]
     fn a_voice_note_is_recorded_as_ogg() {
-        if tool("ffmpeg", "").is_err() {
-            return;
-        }
-        let recording = Recording::from(&["-re", "-f", "lavfi", "-i", "sine"]).unwrap();
+        let Some(tool) = os::tool("ffmpeg") else { return };
+        let recording = Recording::from(&tool, &["-re", "-f", "lavfi", "-i", "sine"]).unwrap();
         std::thread::sleep(Duration::from_millis(700));
         let (bytes, _) = recording.stop().unwrap();
         assert!(bytes.starts_with(b"OggS"));
-        assert!(Recording::from(&["-f", "lavfi", "-i", "no-such-source"]).is_err(), "a recording that cannot start says so");
+        assert!(Recording::from(&tool, &["-f", "lavfi", "-i", "no-such-source"]).is_err(), "a recording that cannot start says so");
     }
 }

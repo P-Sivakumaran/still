@@ -8,21 +8,58 @@ use crate::shelf::{self, MenuKey, Presence, ShelfEvent, PANEL_COLS, PANEL_ROWS};
 use crate::shelf_host::{self, named_winit};
 use anyhow::{bail, Context, Result};
 use std::num::NonZeroU32;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
-use winit::keyboard::{Key as WinitKey, NamedKey};
-use winit::window::{UserAttentionType, Window, WindowId, WindowLevel};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, ResizeDirection, UserAttentionType, Window, WindowId, WindowLevel};
 
 /// A place is saved once the hand has stopped, not for every step of a drag.
 const SETTLED: Duration = Duration::from_millis(400);
+
+/// The keys held down, by what they do. On Windows, Control does what Command does on a Mac.
+fn held(state: ModifiersState) -> Mods {
+    let mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
+    if !cfg!(target_os = "windows") {
+        return mods;
+    }
+    // The right Alt key of many keyboards arrives as both, and types letters such as @.
+    let letters = mods.ctrl && mods.alt;
+    Mods { ctrl: false, alt: mods.alt && !letters, logo: mods.ctrl && !letters, shift: mods.shift }
+}
+
+/// How many of a screen's pixels one point is. Every place and size here is in points.
+/// Windows lays out screens of different scales side by side in pixels, so there a point is one.
+fn point(scale: f64) -> f64 {
+    if cfg!(target_os = "windows") { 1.0 } else { scale }
+}
+
+/// How much larger things are made for a screen, where a point is not larger by itself.
+fn enlarged(scale: f64) -> f64 {
+    if cfg!(target_os = "windows") { scale.round().max(1.0) } else { 1.0 }
+}
+
+fn position(x: i32, y: i32) -> Position {
+    if cfg!(target_os = "windows") { PhysicalPosition::new(x, y).into() } else { LogicalPosition::new(x, y).into() }
+}
+
+fn area(w: i32, h: i32) -> Size {
+    if cfg!(target_os = "windows") { PhysicalSize::new(w, h).into() } else { LogicalSize::new(w, h).into() }
+}
+
+/// So many letters across and down, at normal text size, and never larger than the main screen.
+fn letters(event_loop: &ActiveEventLoop, cols: u32, rows: u32) -> (i32, i32) {
+    let grown = enlarged(shelf_host::display_metrics(event_loop).0);
+    let most = shelf_host::screens(event_loop).first().filter(|_| cfg!(target_os = "windows")).map_or((i32::MAX, i32::MAX), |screen| (screen.w * 9 / 10, screen.h * 9 / 10));
+    let side = |cells: u32, size: u32| (f64::from(cells * size) * grown) as i32;
+    (side(cols, CELL_W).min(most.0), side(rows, CELL_H).min(most.1))
+}
 
 struct Host {
     app: App,
@@ -37,20 +74,9 @@ struct Host {
     failed: Option<anyhow::Error>,
 }
 
-/// Rebuilds this checkout into `~/Applications/Still.app` and reopens it.
-fn update_script() -> Result<PathBuf> {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let root = manifest.parent().context("the checkout has no parent")?;
-    let script = root.join("scripts/update-app.sh");
-    if !script.is_file() {
-        bail!("update script is not in {}", script.display());
-    }
-    Ok(script)
-}
-
 /// Updates from a terminal, and waits.
 pub fn start_update() -> Result<()> {
-    let status = Command::new(update_script()?).stdin(Stdio::null()).status().context("start update")?;
+    let status = crate::os::updater(None)?.stdin(Stdio::null()).status().context("start update")?;
     if status.success() {
         Ok(())
     } else {
@@ -79,10 +105,12 @@ pub fn run(app: App) -> Result<()> {
 
 impl Host {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let ((w, h), (least_w, least_h)) = (letters(event_loop, 120, 42), letters(event_loop, 40, 12));
         let attributes = Window::default_attributes()
             .with_title("still")
-            .with_inner_size(LogicalSize::new(120 * CELL_W, 42 * CELL_H))
-            .with_min_inner_size(LogicalSize::new(40 * CELL_W, 12 * CELL_H));
+            .with_window_icon(shelf_host::window_icon())
+            .with_inner_size(area(w, h))
+            .with_min_inner_size(area(least_w, least_h));
         let window = Arc::new(event_loop.create_window(attributes)?);
         #[cfg(target_os = "macos")]
         crate::shelf_host::set_dock(true);
@@ -92,7 +120,7 @@ impl Host {
         self.surface = Some(softbuffer::Surface::new(&context, Arc::clone(&window)).map_err(failed)?);
         // Accents, and languages typed with an input method, arrive as finished text.
         window.set_ime_allowed(true);
-        window.set_content_protected(self.app.covered());
+        window.set_content_protected(self.app.unseen());
         window.focus_window();
         window.request_redraw();
         self.window = Some(window);
@@ -112,8 +140,7 @@ impl Host {
                 return Ok(false);
             }
             WindowEvent::ModifiersChanged(mods) => {
-                let state = mods.state();
-                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
+                self.mods = held(mods.state());
                 return Ok(false);
             }
             WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
@@ -141,7 +168,7 @@ impl Host {
                     _ => {
                         let leave = self.app.key(key, self.mods)?;
                         if let Some(window) = &self.window {
-                            window.set_content_protected(self.app.covered());
+                            window.set_content_protected(self.app.unseen());
                         }
                         self.redraw();
                         return Ok(leave);
@@ -155,7 +182,7 @@ impl Host {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 self.app.click_with(self.cursor.0, self.cursor.1, self.mods.shift)?;
                 if let Some(window) = &self.window {
-                    window.set_content_protected(self.app.covered());
+                    window.set_content_protected(self.app.unseen());
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -210,13 +237,12 @@ impl ApplicationHandler for Host {
         if self.app.nudged()
             && let Some(window) = &self.window
         {
-            // One bounce in the Dock. No banner, so macOS keeps no copy of who wrote.
+            // One bounce in the Dock, or a flash. No banner, because the system would keep a copy of who wrote.
             window.request_user_attention(Some(UserAttentionType::Informational));
         }
-        #[cfg(target_os = "macos")]
         if self.badge != self.app.badge() {
             self.badge = self.app.badge();
-            crate::shelf_host::set_badge(self.badge);
+            shelf_host::count(self.badge, None, self.window.as_deref());
         }
     }
 
@@ -334,6 +360,8 @@ struct MenuHost {
     scale: u32,
     mods: Mods,
     cursor: (u16, u16),
+    /// The same, in pixels.
+    pointer: PhysicalPosition<f64>,
     wheel: f64,
     badge: i64,
     failed: Option<anyhow::Error>,
@@ -349,6 +377,8 @@ struct MenuHost {
     /// Where the icon was a moment ago.
     icon: Option<Place>,
     defer_outside: bool,
+    /// When a click outside last put the panel away.
+    left: Option<Instant>,
     /// The panel was moved, so it stays where it is and open until it is put away.
     loose: bool,
     /// A drag of the panel has begun. Its first move makes it loose.
@@ -372,7 +402,7 @@ pub fn run_menu(app: App) -> Result<()> {
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
         builder.with_activation_policy(ActivationPolicy::Accessory);
     }
-    let event_loop = builder.build().map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+    let event_loop = builder.build().map_err(|err| anyhow::anyhow!("{}: {err}", word!(tray)))?;
     let proxy = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |event| {
         let _ = proxy.send_event(UserEvent::Tray(event));
@@ -402,6 +432,7 @@ pub fn run_menu(app: App) -> Result<()> {
         scale: 1,
         mods: Mods::default(),
         cursor: (0, 0),
+        pointer: PhysicalPosition::new(0.0, 0.0),
         wheel: 0.0,
         badge: 0,
         failed: None,
@@ -412,6 +443,7 @@ pub fn run_menu(app: App) -> Result<()> {
         lost: None,
         pressed: None,
         defer_outside: true,
+        left: None,
     };
     event_loop.run_app(&mut host)?;
     host.failed.map_or(Ok(()), Err)
@@ -424,7 +456,7 @@ impl MenuHost {
     }
 
     fn tray(&mut self) -> Result<TrayIcon> {
-        let (menu, parts) = tray_menu().map_err(|err| anyhow::anyhow!("menu bar: {err}"))?;
+        let (menu, parts) = tray_menu().map_err(|err| anyhow::anyhow!("{}: {err}", word!(tray)))?;
         self.parts = Some(parts);
         self.refresh_menu()?;
         let mut builder = TrayIconBuilder::new()
@@ -439,7 +471,7 @@ impl MenuHost {
         {
             builder = builder.with_icon(shelf_host::mark_icon(false)?);
         }
-        builder.build().map_err(|err| anyhow::anyhow!("menu bar: {err}"))
+        builder.build().map_err(|err| anyhow::anyhow!("{}: {err}", word!(tray)))
     }
 
     /// The name this face's settings start with.
@@ -454,8 +486,8 @@ impl MenuHost {
     /// Where it is now. The size is without a title bar.
     fn here(&self) -> Option<Place> {
         let window = self.window.as_ref().filter(|window| window.fullscreen().is_none())?;
-        let at = window.outer_position().ok()?.to_logical::<i32>(window.scale_factor());
-        let size = window.inner_size().to_logical::<i32>(window.scale_factor());
+        let at = window.outer_position().ok()?.to_logical::<i32>(point(window.scale_factor()));
+        let size = window.inner_size().to_logical::<i32>(point(window.scale_factor()));
         Some(Place { x: at.x, y: at.y, w: size.width, h: size.height })
     }
 
@@ -497,11 +529,11 @@ impl MenuHost {
     fn go_to_spot(&mut self, event_loop: &ActiveEventLoop, spot: u32) {
         let Some(here) = self.here() else { return };
         let Some(window) = &self.window else { return };
-        let outer = window.outer_size().to_logical::<i32>(window.scale_factor());
+        let outer = window.outer_size().to_logical::<i32>(point(window.scale_factor()));
         let whole = Place { w: outer.width, h: outer.height, ..here };
         let Some(screen) = whole.screen(&shelf_host::screens(event_loop)) else { return };
         let to = whole.at_spot(spot, screen);
-        window.set_outer_position(LogicalPosition::new(to.x, to.y));
+        window.set_outer_position(position(to.x, to.y));
         self.loose |= self.presence == Presence::Panel;
         self.moved = Some(Instant::now());
     }
@@ -552,7 +584,7 @@ impl MenuHost {
         parts.status.set_text(status);
         parts.status.set_enabled(does);
         parts.write.set_enabled(self.app.can_write());
-        parts.expand.set_text(if window { "Back to menu bar" } else { "Open in a window" });
+        parts.expand.set_text(if window { concat!("Back to the ", word!(tray)) } else { "Open in a window" });
         parts.hide.set_checked(self.app.covered());
         // Under the icon, the panel is always on top.
         let free = window || self.loose;
@@ -621,7 +653,7 @@ impl MenuHost {
             }
         }
         if let Some(window) = &self.window {
-            window.set_content_protected(self.app.covered());
+            window.set_content_protected(self.app.unseen());
             window.request_redraw();
         }
         Ok(())
@@ -632,8 +664,8 @@ impl MenuHost {
             return;
         }
         let begin = || -> Result<Child> {
-            let mut script = Command::new(update_script()?);
-            script.arg("--apply").arg(std::process::id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let mut script = crate::os::updater(Some(std::process::id()))?;
+            script.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             // It goes on when this copy quits.
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut script, 0);
@@ -682,11 +714,16 @@ impl MenuHost {
         self.window.as_ref().map_or(1, |window| window.scale_factor().round() as i32)
     }
 
-    /// The smallest panel, with room for its text.
-    fn first_size(&self) -> (i32, i32) {
-        let grown = place::growth(self.own(), self.zoom);
-        let (_, w, h) = place::SIZES[0];
+    /// One of the panel's sizes, with room for its text.
+    fn sized(&self, at: usize) -> (i32, i32) {
+        let grown = place::growth(self.own(), self.zoom) * enlarged(f64::from(self.own()));
+        let (_, w, h) = place::SIZES[at];
         ((f64::from(w) * grown) as i32, (f64::from(h) * grown) as i32)
+    }
+
+    /// The smallest panel.
+    fn first_size(&self) -> (i32, i32) {
+        self.sized(0)
     }
 
     /// Bigger text in the panel makes the panel bigger, so as much of the chat still fits.
@@ -722,10 +759,8 @@ impl MenuHost {
 
     fn set_size(&mut self, event_loop: &ActiveEventLoop, at: usize) -> Result<()> {
         let Some(here) = self.here().filter(|_| self.presence == Presence::Panel) else { return Ok(()) };
-        let (name, w, h) = place::SIZES[at];
-        let grown = place::growth(self.own(), self.zoom);
-        self.resize_panel(event_loop, here, ((f64::from(w) * grown) as i32, (f64::from(h) * grown) as i32))?;
-        self.app.keep_setting("panel-size", name)
+        self.resize_panel(event_loop, here, self.sized(at))?;
+        self.app.keep_setting("panel-size", place::SIZES[at].0)
     }
 
     /// Sizes the open panel, keeps all of it on the screen, and remembers it.
@@ -733,23 +768,23 @@ impl MenuHost {
         let Some(screen) = here.screen(&shelf_host::screens(event_loop)) else { return Ok(()) };
         let to = here.sized(size, screen);
         if let Some(window) = &self.window {
-            let _ = window.request_inner_size(LogicalSize::new(to.w, to.h));
-            window.set_outer_position(LogicalPosition::new(to.x, to.y));
+            let _ = window.request_inner_size(area(to.w, to.h));
+            window.set_outer_position(position(to.x, to.y));
         }
         self.app.keep_setting("panel-place", &to.to_string())?;
         if !self.loose {
-            self.dock(event_loop, LogicalSize::new(to.w, to.h));
+            self.dock(event_loop, (to.w, to.h));
         }
         Ok(())
     }
 
     /// Puts a panel of this size under the icon.
-    fn dock(&mut self, event_loop: &ActiveEventLoop, size: LogicalSize<i32>) {
+    fn dock(&mut self, event_loop: &ActiveEventLoop, (w, h): (i32, i32)) {
         if let Some(window) = &self.window
             && let Some(icon) = self.tray.as_ref().and_then(|tray| shelf_host::icon_place(tray, event_loop))
         {
-            let to = Place { x: 0, y: 0, w: size.width, h: size.height }.under(self.clicked.unwrap_or(icon), &shelf_host::screens(event_loop));
-            window.set_outer_position(LogicalPosition::new(to.x, to.y));
+            let to = Place { x: 0, y: 0, w, h }.under(self.clicked.unwrap_or(icon), &shelf_host::screens(event_loop));
+            window.set_outer_position(position(to.x, to.y));
             self.anchor = Some(icon);
             // This move is not a person's.
             self.dragged = false;
@@ -772,7 +807,7 @@ impl MenuHost {
             && side(icon) != side(self.anchor)
             && let Some(here) = self.here()
         {
-            self.dock(event_loop, LogicalSize::new(here.w, here.h));
+            self.dock(event_loop, (here.w, here.h));
         }
     }
 
@@ -793,8 +828,30 @@ impl MenuHost {
         Ok(true)
     }
 
+    /// The edge of the panel the pointer is on. Windows gives a window without a frame no edges to drag.
+    fn edge(&self) -> Option<ResizeDirection> {
+        let window = self.window.as_ref().filter(|_| cfg!(target_os = "windows") && self.presence == Presence::Panel)?;
+        let (size, near) = (window.inner_size(), 5.0 * f64::from(self.scale));
+        let side = |at: f64, long: u32| if at < near { -1 } else { i32::from(at >= f64::from(long) - near) };
+        Some(match (side(self.pointer.x, size.width), side(self.pointer.y, size.height)) {
+            (-1, -1) => ResizeDirection::NorthWest,
+            (0, -1) => ResizeDirection::North,
+            (1, -1) => ResizeDirection::NorthEast,
+            (-1, 0) => ResizeDirection::West,
+            (1, 0) => ResizeDirection::East,
+            (-1, 1) => ResizeDirection::SouthWest,
+            (0, 1) => ResizeDirection::South,
+            (1, 1) => ResizeDirection::SouthEast,
+            _ => return None,
+        })
+    }
+
     /// A press that moves the panel, not the chat. Returns whether it was one.
     fn grab(&mut self, event_loop: &ActiveEventLoop) -> Result<bool> {
+        if let (Some(edge), Some(window)) = (self.edge(), &self.window) {
+            let _ = window.drag_resize_window(edge);
+            return Ok(true);
+        }
         let top = self.presence == Presence::Panel && self.app.grip(self.cursor.0, self.cursor.1);
         if !top && !self.mods.logo {
             return Ok(false);
@@ -848,15 +905,15 @@ impl MenuHost {
         // Before the panel is there, because losing the Dock icon also loses the focus.
         #[cfg(target_os = "macos")]
         shelf_host::set_dock(false);
-        let size = LogicalSize::new(u32::from(PANEL_COLS) * CELL_W, u32::from(PANEL_ROWS) * CELL_H);
-        self.spawn(event_loop, size, false)?;
+        self.spawn(event_loop, letters(event_loop, PANEL_COLS.into(), PANEL_ROWS.into()), false)?;
         self.set_scale();
         if let Some(window) = self.window.clone() {
             window.set_ime_allowed(true);
-            let mut size = window.inner_size().to_logical::<i32>(window.scale_factor());
+            let size = window.inner_size().to_logical::<i32>(point(window.scale_factor()));
+            let mut size = (size.width, size.height);
             if self.saved()?.is_none() {
-                size = self.first_size().into();
-                let _ = window.request_inner_size(size);
+                size = self.first_size();
+                let _ = window.request_inner_size(area(size.0, size.1));
             }
             if !self.loose {
                 self.dock(event_loop, size);
@@ -871,7 +928,7 @@ impl MenuHost {
     }
 
     fn open_promoted(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
-        self.spawn(event_loop, LogicalSize::new(120 * CELL_W, 42 * CELL_H), true)?;
+        self.spawn(event_loop, letters(event_loop, 120, 42), true)?;
         self.set_scale();
         if let Some(window) = &self.window {
             window.set_ime_allowed(true);
@@ -885,19 +942,23 @@ impl MenuHost {
         Ok(())
     }
 
-    fn spawn(&mut self, event_loop: &ActiveEventLoop, size: LogicalSize<u32>, promoted: bool) -> Result<()> {
+    fn spawn(&mut self, event_loop: &ActiveEventLoop, (w, h): (i32, i32), promoted: bool) -> Result<()> {
         self.window = None;
         self.surface = None;
+        // The new one has to be told how much is unread.
+        self.badge = -1;
+        let (least_w, least_h) = if promoted { letters(event_loop, 40, 12) } else { letters(event_loop, 30, 10) };
         let mut attrs = Window::default_attributes()
             .with_title("still")
-            .with_inner_size(size)
-            .with_min_inner_size(if promoted { LogicalSize::new(40 * CELL_W, 12 * CELL_H) } else { LogicalSize::new(30 * CELL_W, 10 * CELL_H) })
+            .with_window_icon(shelf_host::window_icon())
+            .with_inner_size(area(w, h))
+            .with_min_inner_size(area(least_w, least_h))
             .with_decorations(promoted)
             .with_visible(true);
         let saved = self.saved()?.map(|place| place.reachable(&shelf_host::screens(event_loop)));
-        let at = saved.filter(|_| promoted || self.loose).map(|place| LogicalPosition::new(place.x, place.y));
+        let at = saved.filter(|_| promoted || self.loose).map(|place| position(place.x, place.y));
         if let Some(place) = saved {
-            attrs = attrs.with_inner_size(LogicalSize::new(place.w, place.h));
+            attrs = attrs.with_inner_size(area(place.w, place.h));
         }
         if let Some(at) = at {
             attrs = attrs.with_position(at);
@@ -907,16 +968,16 @@ impl MenuHost {
             use winit::platform::windows::WindowAttributesExtWindows;
             attrs = attrs.with_skip_taskbar(!promoted);
         }
-        let window = Arc::new(event_loop.create_window(attrs).map_err(|err| anyhow::anyhow!("menu bar: {err}"))?);
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|err| anyhow::anyhow!("{}: {err}", word!(tray)))?);
         if let Some(at) = at {
             // Again, because the first one does not count the title bar.
             window.set_outer_position(at);
         }
-        let failed = |err| anyhow::anyhow!("menu bar: {err}");
+        let failed = |err| anyhow::anyhow!("{}: {err}", word!(tray));
         let context = softbuffer::Context::new(event_loop.owned_display_handle()).map_err(failed)?;
         let surface = softbuffer::Surface::new(&context, Arc::clone(&window)).map_err(failed)?;
-        // Asks macOS to leave it out of screenshots and shared screens.
-        window.set_content_protected(self.app.covered());
+        // Asks the system to leave it out of screenshots and shared screens.
+        window.set_content_protected(self.app.unseen());
         self.defer_outside = true;
         self.surface = Some(surface);
         self.window = Some(window);
@@ -939,7 +1000,7 @@ impl MenuHost {
         let Some(icon) = self.tray.as_ref().and_then(|tray| shelf_host::icon_place(tray, event_loop)) else { return };
         // The event is in pixels of the icon's own screen.
         // A Mac's scale is a whole number. The rounded width alone would be a little off.
-        let scale = if cfg!(target_os = "macos") { (f64::from(rect.size.width) / f64::from(icon.w.max(1))).round() } else { shelf_host::display_metrics(event_loop).0 };
+        let scale = if cfg!(target_os = "macos") { (f64::from(rect.size.width) / f64::from(icon.w.max(1))).round() } else { 1.0 };
         if scale > 0.0 {
             let points = |pixels: f64| (pixels / scale).round() as i32;
             let real = icon.pointed((points(position.x), points(position.y)));
@@ -955,6 +1016,10 @@ impl MenuHost {
     }
 
     fn on_click(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        // On Windows the press on the icon already took the focus, and that put the panel away.
+        if cfg!(target_os = "windows") && self.presence == Presence::Tucked && self.left.take().is_some_and(|left| left.elapsed() < SETTLED) {
+            return Ok(());
+        }
         let since = self.opened_at.map(|opened| opened.elapsed().as_millis() as u64).unwrap_or(0);
         let previous = self.presence;
         let in_front = self.pressed.take().unwrap_or_else(|| self.in_front());
@@ -993,7 +1058,7 @@ impl MenuHost {
         let leave = self.app.key(key, self.mods)?;
         self.grant(event_loop)?;
         if let Some(window) = &self.window {
-            window.set_content_protected(self.app.covered());
+            window.set_content_protected(self.app.unseen());
         }
         Ok(leave)
     }
@@ -1050,14 +1115,9 @@ impl ApplicationHandler<UserEvent> for MenuHost {
         {
             window.request_user_attention(Some(UserAttentionType::Informational));
         }
-        #[cfg(target_os = "macos")]
         if self.badge != self.app.badge() {
             self.badge = self.app.badge();
-            shelf_host::set_badge(self.badge);
-            // There is no Dock icon while the panel is away, so the count is here too.
-            if let Some(tray) = &self.tray {
-                tray.set_title(Some(if self.badge > 0 { self.badge.to_string() } else { String::new() }));
-            }
+            shelf_host::count(self.badge, self.tray.as_ref(), self.window.as_deref());
         }
         self.follow(event_loop);
     }
@@ -1143,6 +1203,7 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                     return self.stop(event_loop, err);
                 }
                 self.presence = shelf::advance(self.presence, ShelfEvent::Outside, 0);
+                self.left = Some(Instant::now());
                 self.apply(event_loop).map(|()| false)
             }
             WindowEvent::Focused(false) if !self.defer_outside => {
@@ -1150,13 +1211,20 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                 self.app.look(false).map(|()| false)
             }
             WindowEvent::ModifiersChanged(mods) => {
-                let state = mods.state();
-                self.mods = Mods { ctrl: state.control_key(), alt: state.alt_key(), logo: state.super_key(), shift: state.shift_key() };
+                self.mods = held(mods.state());
                 Ok(false)
             }
             WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
                 let cell = |at: f64, size: u32| (at.max(0.0) / f64::from(size * self.scale)) as u16;
                 self.cursor = (cell(x, CELL_W), cell(y, CELL_H));
+                if cfg!(target_os = "windows") {
+                    let was = self.edge();
+                    self.pointer = PhysicalPosition::new(x, y);
+                    let edge = self.edge();
+                    if let Some(window) = self.window.as_ref().filter(|_| was != edge) {
+                        window.set_cursor(edge.map_or(CursorIcon::Default, CursorIcon::from));
+                    }
+                }
                 if !(self.app.hover(Some(self.cursor)) | self.app.drag(self.cursor.0, self.cursor.1)) {
                     return;
                 }
@@ -1202,7 +1270,7 @@ impl ApplicationHandler<UserEvent> for MenuHost {
                 };
                 let clicked = clicked.and_then(|()| if self.app.wants_resize() { self.expand(event_loop) } else { self.grant(event_loop) });
                 if let Some(window) = &self.window {
-                    window.set_content_protected(self.app.covered());
+                    window.set_content_protected(self.app.unseen());
                 }
                 clicked.map(|()| false)
             }

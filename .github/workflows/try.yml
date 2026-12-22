@@ -1,0 +1,56 @@
+name: try
+on:
+  push:
+    branches: [spike/windows-baseline]
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  client:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            client/target/debug
+          key: try-client-${{ github.run_id }}
+          restore-keys: try-client-
+      - name: lock
+        working-directory: client
+        run: |
+          cp Cargo.lock ../old.lock
+          cargo metadata --format-version 1 > /dev/null
+          if ! cmp -s Cargo.lock ../old.lock; then echo LOCK-CHANGED; gzip -9c Cargo.lock | base64 -w 200 | sed 's/^/LOCK:/'; diff ../old.lock Cargo.lock | grep '^[<>]' | head -80; fi
+      - name: build
+        working-directory: client
+        run: |
+          export PATH="/c/Strawberry/perl/bin:$PATH"
+          cargo build --features app --message-format short 2>&1 | grep -v '^ *Compiling\|^ *Download' | tail -150
+          test "${PIPESTATUS[0]}" = 0
+      - name: test
+        working-directory: client
+        run: |
+          export PATH="/c/Strawberry/perl/bin:$PATH"
+          cargo test --no-fail-fast 2>&1 | grep -v '^ *Compiling\|^test .* ok$' | tail -250
+          test "${PIPESTATUS[0]}" = 0
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: bridges/signal/go.mod
+          cache-dependency-path: bridges/*/go.sum
+      - name: test the bridges
+        run: |
+          for net in whatsapp instagram messenger; do (cd bridges/$net && go vet ./... && go test ./... 2>&1 | tail -30); done
+          (cd bridges/simplex && go vet ./... && go test -skip TestLive ./... 2>&1 | tail -30)

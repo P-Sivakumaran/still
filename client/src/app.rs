@@ -450,6 +450,8 @@ pub struct App {
     readers: Readers,
     /// Whether WhatsApp is told what was read here. Off until the person says so.
     tells: bool,
+    /// Never in a screenshot, even when the words are not hidden. Windows can take them by itself.
+    shy: bool,
     /// What was read here and WhatsApp has not confirmed.
     untold: Vec<Untold>,
     told: u64,
@@ -600,6 +602,7 @@ impl App {
             selecting: false,
             readers: Readers::default(),
             tells: false,
+            shy: cfg!(target_os = "windows"),
             untold: Vec::new(),
             told: 0,
             shows_seen: true,
@@ -669,6 +672,7 @@ impl App {
                 "count" => app.counts = value != "no",
                 "seen-marks" => app.shows_seen = value != "no",
                 "tell-read" => app.tells = value == "yes",
+                "screenshots" => app.shy = value != "yes",
                 "history-pin" => app.pin_later = value == "later",
                 _ if value == "yes" && name.starts_with("mute:") => drop(app.muted.insert(name[5..].to_string())),
                 _ if value == "yes" && name.starts_with("pin:") => drop(app.pinned.insert(name[4..].to_string())),
@@ -769,6 +773,11 @@ impl App {
         self.wish.take()
     }
 
+    /// Whether the window stays out of screenshots, screen sharing, and what Windows Recall keeps.
+    pub fn unseen(&self) -> bool {
+        self.covered() || self.shy
+    }
+
     /// The number for the Dock and the menu bar.
     pub fn badge(&self) -> i64 {
         if self.counts { self.unread() } else { 0 }
@@ -828,8 +837,7 @@ impl App {
                         }
                         (Arrival::Save(name), Ok(bytes)) => match files::keep(&files::downloads(), &name, &bytes) {
                             Ok(path) => {
-                                // Shown in Finder, not opened.
-                                let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).status();
+                                crate::os::show(&path);
                                 format!("saved {}", one_line(&path.file_name().unwrap_or_default().to_string_lossy()))
                             }
                             Err(err) => err.to_string(),
@@ -1894,9 +1902,10 @@ impl App {
         Ok(())
     }
 
-    /// Keys that move the cursor, select, or delete, as in any Mac text field. A terminal keeps
+    /// Keys that move the cursor, select, or delete, as in any text field. A Mac's terminal keeps
     /// Command for itself, so Control does the same there. Returns whether `key` was one.
     fn edit_key(&mut self, key: Key, mods: Mods) -> Result<bool> {
+        let (key, mods) = if cfg!(target_os = "windows") { crate::input::windows_text(key, mods) } else { (key, mods) };
         let width = self.sheet.width;
         let Some(text) = self.compose.as_mut().map(|compose| &mut compose.text) else { return Ok(false) };
         let many = edit::rows(text, width).len() > 1;
@@ -2469,7 +2478,7 @@ impl App {
                 self.store.set_note(&room, &text)?;
                 people.all = known_people(&self.store)?;
                 people.refilter();
-                self.status = if text.trim().is_empty() { "note removed" } else { "note saved, only on this Mac" }.to_string();
+                self.status = if text.trim().is_empty() { "note removed" } else { concat!("note saved, only on this ", word!(computer)) }.to_string();
             }
             Key::Esc => people.note = None,
             Key::Backspace => drop(text.pop()),
@@ -4246,7 +4255,7 @@ impl App {
         let title = format!("{}  {time}  {count}", one_line(&who));
         put(buf, x, area.y, &cut(&title, wide), wide, Style::new().fg(look.accent).add_modifier(Modifier::BOLD));
         let under = match &self.full {
-            None if matches!(self.wide, Some(Wide::Map { .. })) => "Asking Apple for the map".to_string(),
+            None if matches!(self.wide, Some(Wide::Map { .. })) => concat!("Asking ", word!(atlas), " for the map").to_string(),
             None if self.wide.is_some() => "Opening the PDF".to_string(),
             None if item.kind != Kind::Photo => one_line(item.caption.as_deref().unwrap_or("")),
             None => "Loading full size".to_string(),
@@ -4296,9 +4305,9 @@ impl App {
             ("i", "edit your message".to_string()),
             ("alt enter", "new line while writing".to_string()),
             ("shift arrows", "select. or drag over the text".to_string()),
-            ("alt arrows", "a word at a time".to_string()),
-            ("cmd a c x v", "select all, copy, cut, paste".to_string()),
-            ("cmd z", "undo. with shift, redo".to_string()),
+            (concat!(word!(step), " arrows"), "a word at a time".to_string()),
+            (concat!(word!(cmd), " a c x v"), "select all, copy, cut, paste".to_string()),
+            (concat!(word!(cmd), " z"), "undo. with shift, redo".to_string()),
             ("a", "attach a file".to_string()),
             ("s or click", "reply, react, or more".to_string()),
             ("P", "people, your address book".to_string()),
@@ -4326,12 +4335,12 @@ impl App {
         if self.shelf {
             let end = lines.len() - 1;
             let place = [
-                ("cmd enter", if self.panel { "open the window" } else { "back to the panel" }),
-                ("drag", "top line, or cmd drag"),
-                ("cmd 1 to 9", "move, like a number pad"),
-                ("cmd 0", "reset size and position"),
-                ("cmd t", "keep on top"),
-                ("cmd + -", "text size"),
+                (concat!(word!(cmd), " enter"), if self.panel { "open the window" } else { "back to the panel" }),
+                ("drag", concat!("top line, or ", word!(cmd), " drag")),
+                (concat!(word!(cmd), " 1 to 9"), "move, like a number pad"),
+                (concat!(word!(cmd), " 0"), "reset size and position"),
+                (concat!(word!(cmd), " t"), "keep on top"),
+                (concat!(word!(cmd), " + -"), "text size"),
             ];
             lines.splice(end..end, place.map(|(key, what)| (key, what.to_string())));
         }
@@ -4364,7 +4373,7 @@ impl App {
         let editing = self.compose.as_ref().is_some_and(|compose| compose.edit.is_some());
         let asking = self.linking.is_some() || self.beginning.is_some() || self.history_pin.is_some();
         match (&self.wide, short) {
-            (Some(Wide::Map { .. }), false) => return "arrows move   + - zoom   o Maps   esc close ",
+            (Some(Wide::Map { .. }), false) => return concat!("arrows move   + - zoom   o ", word!(maps), "   esc close "),
             (Some(Wide::Pages { .. }), false) => return "left/right pages   s save   esc close ",
             (Some(Wide::Map { .. }), true) => return "+ -  o  esc ",
             _ => {}
@@ -4606,10 +4615,10 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
                 Net::Instagram => ["You sign in on Instagram's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Messenger => ["You sign in on Facebook's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Signal => ["still becomes a linked device on your account.", "enter shows the code     esc goes back"],
-                Net::SimpleX => ["still creates a profile on this Mac. An invitation links one person.", "enter shows the invitation     esc goes back"],
+                Net::SimpleX => [concat!("still creates a profile on this ", word!(computer), ". An invitation links one person."), "enter shows the invitation     esc goes back"],
             };
             let risk = if *net == Net::SimpleX {
-                "SimpleX has no account to ban. still runs SimpleX's own program on this Mac.".to_string()
+                concat!("SimpleX has no account to ban. still runs SimpleX's own program on this ", word!(computer), ".").to_string()
             } else {
                 format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.")
             };
@@ -5041,8 +5050,7 @@ mod tests {
             ask.send(Ask::Photo(id.to_string())).unwrap();
         }
         let mut got = Vec::new();
-        let mut bridge = std::process::Command::new("/bin/sh");
-        bridge.args(["-c", &script]);
+        let bridge = crate::os::sh(&script);
         let end = whatsapp::converse(Net::WhatsApp, bridge, "k", None, &mut store, Some(asks), &mut |note| {
             if let Note::Photo(id, photo) = note {
                 got.push((id, photo.map(|photo| photo.image.dimensions())));
@@ -5106,11 +5114,11 @@ mod tests {
         screen(&mut app, 120, 130);
         let placed = app.placed.iter().find(|placed| placed.event_id == id).map(|placed| (placed.x + 1, placed.top as u16 + 1)).unwrap();
         app.click(placed.0, placed.1).unwrap();
-        assert!(screen(&mut app, 120, 42).contains("Asking Apple"));
+        assert!(screen(&mut app, 120, 42).contains(concat!("Asking ", word!(atlas))));
         app.tick().unwrap();
         assert!(matches!(&app.full, Some(Ok(map)) if map.image.width() == 900) && app.media.contains_key(id));
         let text = screen(&mut app, 120, 42);
-        assert!(text.contains("o Maps") && text.contains("East ridge"), "{text}");
+        assert!(text.contains(concat!("o ", word!(maps))) && text.contains("East ridge"), "{text}");
         shot(&mut app, "map", (120, 42));
         shot(&mut app, "map-panel", (crate::shelf::PANEL_COLS, crate::shelf::PANEL_ROWS));
         for (w, h) in (1..130).step_by(9).flat_map(|w| (1..40).step_by(3).map(move |h| (w, h))) {
@@ -5520,7 +5528,7 @@ mod tests {
         assert!(app.people.is_some() && app.store.people().unwrap()[0].note.is_empty());
         press(&mut app, &[Key::Char('n'), Key::Char('h'), Key::Char('i'), Key::Enter]);
         assert_eq!(app.store.people().unwrap()[0].note, "hi");
-        assert!(app.status.contains("only on this Mac"), "{}", app.status);
+        assert!(app.status.contains(concat!("only on this ", word!(computer))), "{}", app.status);
         let shown = screen(&mut app, 100, 40);
         assert!(shown.contains("n edit") && shown.contains("hi"), "{shown}");
         if let Ok(path) = std::env::var("STILL_PICTURES") {
@@ -5907,9 +5915,8 @@ mod tests {
 
     #[test]
     fn a_link_command_waits_for_the_pin() {
-        let mut bridge = std::process::Command::new("/bin/sh");
-        bridge.args(["-c", r#"read k; echo '{"type":"linked"}'; echo '{"type":"pin"}'; echo '{"type":"history","done":true}'
-            echo '{"type":"batch","n":1,"events":[]}'; read ack; read pin; [ "$ack $pin" = "ack 1 pin 123456" ] && echo '{"type":"history","backup":true,"text":"open"}'; sleep 30"#]);
+        let bridge = crate::os::sh(r#"read k; echo '{"type":"linked"}'; echo '{"type":"pin"}'; echo '{"type":"history","done":true}'
+            echo '{"type":"batch","n":1,"events":[]}'; read ack; read pin; [ "$ack $pin" = "ack 1 pin 123456" ] && echo '{"type":"history","backup":true,"text":"open"}'; sleep 30"#);
         let (ask, asks) = mpsc::channel();
         let mut heard = false;
         whatsapp::converse(Net::Messenger, bridge, "k", Some(Duration::from_millis(50)), &mut Store::in_memory().unwrap(), Some(asks), &mut |note| match note {
@@ -6632,8 +6639,7 @@ mod tests {
         press(&mut app, &[Key::Esc]);
         assert!(app.linking.is_none());
         // The bridge ends on the spot, though it would have run for a minute.
-        let mut bridge = std::process::Command::new("/bin/sleep");
-        bridge.arg("60");
+        let bridge = crate::os::sh("exec sleep 60");
         let start = Instant::now();
         whatsapp::converse(Net::WhatsApp, bridge, "k", None, &mut Store::in_memory().unwrap(), Some(asks), &mut |_| {}).unwrap();
         assert!(start.elapsed() < Duration::from_secs(10));
@@ -6864,8 +6870,7 @@ mod tests {
         app.tick().unwrap();
         assert!(app.leaving.is_none() && app.status.contains("WhatsApp unlinked"), "{}", app.status);
         // Every network says so, or a copied login would stay on disk.
-        let mut bridge = std::process::Command::new("/bin/sh");
-        bridge.args(["-c", r#"read k; echo '{"type":"unlinked"}'; sleep 30"#]);
+        let bridge = crate::os::sh(r#"read k; echo '{"type":"unlinked"}'; sleep 30"#);
         let mut heard = false;
         whatsapp::converse(Net::Instagram, bridge, "k", None, &mut Store::in_memory().unwrap(), None, &mut |note| heard |= matches!(note, Note::Unlinked)).unwrap();
         assert!(heard);

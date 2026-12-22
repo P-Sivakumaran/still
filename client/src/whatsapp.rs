@@ -2,6 +2,7 @@
 
 use crate::helper::SignIn;
 use crate::login;
+use crate::os::{self, Stop};
 use crate::private;
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
@@ -11,12 +12,10 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const SANDBOX: &str = include_str!("whatsapp.sb");
-const SIMPLEX: &str = include_str!("simplex.sb");
 /// Silence that means a sync has nothing more.
 const SYNC_QUIET: Duration = Duration::from_secs(5);
 /// A phone can pause for minutes between pieces of history after linking.
@@ -46,14 +45,6 @@ impl Net {
     pub fn numbered(key: char) -> Option<Net> {
         let n = key.to_digit(10)? as usize;
         Net::ALL.get(n.checked_sub(1)?).copied()
-    }
-
-    /// The sandbox its bridge runs in. SimpleX may also start the chat program, on localhost, and that program may connect out on port 443.
-    fn sandbox(self) -> &'static str {
-        match self {
-            Net::SimpleX => SIMPLEX,
-            _ => SANDBOX,
-        }
     }
 
     pub fn name(self) -> &'static str {
@@ -124,7 +115,7 @@ impl Net {
         self != Net::WhatsApp
     }
 
-    /// Whether this Mac has a session file for it.
+    /// Whether this computer has a session file for it.
     pub fn has_session(self) -> bool {
         private::dir().is_ok_and(|dir| dir.join(self.slug()).join("session.db").exists())
     }
@@ -282,7 +273,7 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
         store.mark_all_seen(&format!("!{}", net.prefix()))?;
     }
     if mode == Mode::Unlink && net.forgets_file() {
-        std::fs::remove_file(dir.join("session.db"))?;
+        os::remove(&dir.join("session.db"))?;
     }
     if mode == Mode::Unlink && net.copies_login() {
         println!("Also remove it at {}: Settings, Accounts Center, Password and security, Where you're logged in.", if net == Net::Messenger { "Facebook" } else { net.name() });
@@ -310,7 +301,7 @@ pub fn stay(net: Net, mode: Mode, asks: mpsc::Receiver<Ask>, say: &mut dyn FnMut
     });
     if unlinked && net.forgets_file() {
         // Nothing is left in it, and without it still stops asking at every start.
-        std::fs::remove_file(dir.join("session.db"))?;
+        os::remove(&dir.join("session.db"))?;
     }
     end.map(|_| ())
 }
@@ -335,36 +326,14 @@ fn only_one(dir: &Path) -> Result<Option<File>> {
     }
 }
 
-/// The bridge next to this program, inside the sandbox, with an empty environment.
+/// The bridge next to this program, inside the sandbox, with an empty environment. SimpleX's may
+/// also start the chat program, and talk to it on this computer.
 fn sandboxed(net: Net, mode: Mode, dir: &Path) -> Result<Command> {
-    if !cfg!(target_os = "macos") {
-        bail!("the bridges are built for macOS, where still can sandbox them");
-    }
-    let exe = std::env::current_exe()?.canonicalize()?.with_file_name(format!("still-{}", net.slug()));
-    if !exe.exists() {
-        bail!("{} is missing; run scripts/build-bridge.sh", exe.display());
-    }
-    let dir = dir.canonicalize()?;
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-D", &format!("EXE={}", exe.display()), "-D", &format!("DIR={}", dir.display())]);
-    if net == Net::SimpleX {
-        let chat = exe.with_file_name("simplex-chat");
-        if !chat.exists() {
-            bail!("{} is missing; run scripts/build-bridge.sh", chat.display());
-        }
-        command.args(["-D", &format!("CHAT={}", chat.display())]);
-    }
-    command.arg("-p").arg(net.sandbox()).arg(&exe).arg(mode.as_str()).arg(&dir).env_clear().current_dir("/");
-    Ok(command)
-}
-
-struct Stop(Child);
-
-impl Drop for Stop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+    let program = os::beside(&format!("still-{}", net.slug()))?;
+    let partner = if net == Net::SimpleX { Some(os::beside("simplex-chat")?) } else { None };
+    let dir = os::plain(dir.canonicalize()?);
+    let cage = os::Cage { name: net.slug(), program: &program, partner: partner.as_deref(), folder: Some(&dir), online: true };
+    os::caged(&cage, &[mode.as_str().into(), dir.as_os_str().to_owned()])
 }
 
 /// `quiet` is the silence that ends a sync. With none, it runs until the bridge stops.
@@ -488,7 +457,7 @@ pub(crate) fn converse(
                 if !cfg!(test) {
                     let path = std::env::temp_dir().join("still-link-code.png");
                     if save_link_qr(text, &path).is_ok() {
-                        let _ = Command::new("/usr/bin/open").arg(&path).status();
+                        let _ = os::open(&path.to_string_lossy());
                         println!("A picture of the code is open.");
                     }
                 }
@@ -558,7 +527,7 @@ pub(crate) fn converse(
             "unlinked" => {
                 // `stay` deletes a copied login when it hears this.
                 say(Note::Unlinked);
-                say(Note::Text("Unlinked. Saved messages stay on this Mac.".to_string()));
+                say(Note::Text(concat!("Unlinked. Saved messages stay on this ", word!(computer), ".").to_string()));
                 return Ok(saved);
             }
             "batch" => {
@@ -641,11 +610,9 @@ pub(crate) fn qr(text: &str) -> Result<Vec<String>> {
 mod tests {
     use super::*;
 
-    fn fake(script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]);
-        command
-    }
+    use crate::os::sh as fake;
+    #[cfg(target_os = "macos")]
+    use crate::os::{BRIDGE as SANDBOX, SIMPLEX};
 
     #[test]
     fn a_batch_is_acked_after_it_is_saved_and_the_key_arrives_on_stdin() {
@@ -795,57 +762,58 @@ mod tests {
     }
 
     /// Needs the program itself, so the workflow runs this where it is built.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn simplex_chat_listens_inside_its_sandbox() {
-        let dir = private::scratch("simplex-chat").canonicalize().unwrap();
+        let dir = os::plain(private::scratch("simplex-chat").canonicalize().unwrap());
         let inside = dir.join("inside");
         std::fs::create_dir(&inside).unwrap();
-        let chat = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/simplex/bin/simplex-chat");
+        let chat = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/simplex/bin").join(format!("simplex-chat{}", std::env::consts::EXE_SUFFIX));
         assert!(chat.exists(), "run scripts/build-simplex.sh");
         let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let sport = listen.local_addr().unwrap().port().to_string();
         drop(listen);
         let err_path = inside.join("err");
-        let err_file = File::create(&err_path).unwrap();
-        let chat_s = chat.display().to_string();
-        let db = inside.join("chat");
-        let mut child = Command::new("/usr/bin/sandbox-exec")
-            .args(["-D", &format!("EXE={chat_s}"), "-D", &format!("CHAT={chat_s}"), "-D", &format!("DIR={}", inside.display()), "-p", SIMPLEX])
-            .arg(&chat)
-            .args([
-                "--database",
-                db.to_str().unwrap(),
-                "--chat-server-port",
-                &sport,
-                "--mute",
-                "--yes-migrate",
-                "--disable-backup",
-                "--temp-folder",
-                inside.to_str().unwrap(),
-                "--files-folder",
-                inside.to_str().unwrap(),
-                "--user-display-name",
-                "still",
-            ])
-            .env_clear()
+        let folder = inside.to_str().unwrap();
+        let args = [
+            "--database",
+            inside.join("chat").to_str().unwrap(),
+            "--chat-server-port",
+            &sport,
+            "--mute",
+            "--yes-migrate",
+            "--disable-backup",
+            "--temp-folder",
+            folder,
+            "--files-folder",
+            folder,
+            "--user-display-name",
+            "still",
+        ]
+        .map(Into::into);
+        let cage = os::Cage { name: "test-simplex", program: &chat, partner: Some(&chat), folder: Some(&inside), online: true };
+        let mut child = os::caged(&cage, &args)
+            .unwrap()
             .env("HOME", &inside)
             .env("TMPDIR", &inside)
-            .current_dir(&inside)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(err_file))
+            .stderr(Stdio::from(File::create(&err_path).unwrap()))
             .spawn()
             .unwrap();
         // The key of its database, then the password of its socket. See scripts/simplex-chat.patch.
         child.stdin.take().unwrap().write_all(format!("{}\n{}\n", "ab".repeat(32), "cd".repeat(32)).as_bytes()).unwrap();
-        let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
+        // Windows lets no other program reach the port, not even still. What the program says does not
+        // show that it listens, so there the bridge's own live test does.
         let up = (0..90).any(|_| {
             std::thread::sleep(Duration::from_millis(500));
+            if cfg!(target_os = "windows") {
+                return inside.join("chat_chat.db").exists() && child.try_wait().unwrap().is_none();
+            }
+            let addr: std::net::SocketAddr = format!("127.0.0.1:{sport}").parse().unwrap();
             std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
         });
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(Stop(child));
         if !up {
             let logged = std::fs::read_to_string(&err_path).unwrap_or_default();
             let tail = logged.chars().rev().take(800).collect::<String>().chars().rev().collect::<String>();

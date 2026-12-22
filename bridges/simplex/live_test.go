@@ -15,7 +15,7 @@ func TestLiveInvitationAndText(t *testing.T) {
 	if os.Getenv("STILL_SIMPLEX_NET") != "1" {
 		t.Skip()
 	}
-	bin, err := filepath.Abs(filepath.Join("..", "..", "client", "target", "simplex", "bin", "simplex-chat"))
+	bin, err := filepath.Abs(filepath.Join("..", "..", "client", "target", "simplex", "bin", "simplex-chat"+suffix))
 	if err != nil {
 		t.Fatal(err)
 	}

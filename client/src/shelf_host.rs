@@ -521,14 +521,18 @@ pub(crate) fn screens(_: &ActiveEventLoop) -> Vec<Place> {
     screens.iter().map(place).collect()
 }
 
+/// Each screen without its taskbar, in pixels, the main one first.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn screens(event_loop: &ActiveEventLoop) -> Vec<Place> {
+    use winit::platform::windows::MonitorHandleExtWindows;
+    let main = event_loop.primary_monitor();
+    let mut all: Vec<_> = event_loop.available_monitors().collect();
+    all.sort_by_key(|monitor| Some(monitor) != main.as_ref());
     let place = |monitor: winit::monitor::MonitorHandle| {
-        let at = monitor.position().to_logical::<i32>(monitor.scale_factor());
-        let size = monitor.size().to_logical::<i32>(monitor.scale_factor());
-        Place { x: at.x, y: at.y, w: size.width, h: size.height }
+        let (at, size) = (monitor.position(), monitor.size());
+        crate::os::free_screen(monitor.hmonitor()).unwrap_or(Place { x: at.x, y: at.y, w: size.width as i32, h: size.height as i32 })
     };
-    event_loop.available_monitors().map(place).collect()
+    all.into_iter().map(place).collect()
 }
 
 /// Where the icon is in the menu bar now, in points.
@@ -545,12 +549,11 @@ pub(crate) fn icon_place(tray: &tray_icon::TrayIcon, _: &ActiveEventLoop) -> Opt
     })
 }
 
+/// Where the icon is in the tray, in pixels.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn icon_place(tray: &tray_icon::TrayIcon, event_loop: &ActiveEventLoop) -> Option<Place> {
-    let (scale, ..) = display_metrics(event_loop);
+pub(crate) fn icon_place(tray: &tray_icon::TrayIcon, _: &ActiveEventLoop) -> Option<Place> {
     let rect = tray.rect()?;
-    let points = |pixels: f64| (pixels / scale).round() as i32;
-    Some(Place { x: points(rect.position.x), y: points(rect.position.y), w: points(rect.size.width.into()), h: points(rect.size.height.into()) })
+    Some(Place { x: rect.position.x.round() as i32, y: rect.position.y.round() as i32, w: rect.size.width as i32, h: rect.size.height as i32 })
 }
 
 pub(crate) fn place_under_icon(rect: tray_icon::Rect, width: u32, height: u32, monitor_w: u32) -> (i32, i32) {
@@ -586,7 +589,50 @@ pub(crate) fn named_winit(key: &Key) -> Option<input::Key> {
     })
 }
 
+/// The icon in a window's title bar and on its taskbar button. A Mac shows neither.
+pub(crate) fn window_icon() -> Option<winit::window::Icon> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let icon = crate::brand::app_icon_at(64);
+    winit::window::Icon::from_rgba(icon.clone().into_raw(), icon.width(), icon.height()).ok()
+}
+
+/// Shows how much is unread, next to the icon and on the Dock.
+#[cfg(target_os = "macos")]
+pub(crate) fn count(unread: i64, tray: Option<&TrayIcon>, _: Option<&Window>) {
+    set_badge(unread);
+    // There is no Dock icon while the panel is away, so the count is here too.
+    if let Some(tray) = tray {
+        tray.set_title(Some(if unread > 0 { unread.to_string() } else { String::new() }));
+    }
+}
+
+/// Shows how much is unread: a dot on the icon and words when it is pointed at, and a number on the taskbar button.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn count(unread: i64, tray: Option<&TrayIcon>, window: Option<&Window>) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let words = if unread > 0 { format!("still: {unread} unread") } else { "still".to_string() };
+    if let Some(tray) = tray {
+        let _ = tray.set_tooltip(Some(&words));
+        let _ = mark_icon(false).map(|icon| if unread > 0 { dotted_icon().unwrap_or(icon) } else { icon }).map(|icon| tray.set_icon(Some(icon)));
+    }
+    if let Some(RawWindowHandle::Win32(handle)) = window.and_then(|window| window.window_handle().ok()).map(|handle| handle.as_raw()) {
+        crate::os::count_on_taskbar(handle.hwnd.get(), unread, &words);
+    }
+}
+
 pub(crate) fn mark_icon(template: bool) -> Result<Icon> {
+    mark(template, false)
+}
+
+/// The mark with a dot in its corner, for something unread.
+#[cfg(not(target_os = "macos"))]
+fn dotted_icon() -> Result<Icon> {
+    mark(false, true)
+}
+
+fn mark(template: bool, dot: bool) -> Result<Icon> {
     // The 14-pixel mark, doubled, with room around it.
     let side = 36u32;
     let mut rgba = vec![0u8; (side * side * 4) as usize];
@@ -596,6 +642,14 @@ pub(crate) fn mark_icon(template: bool) -> Result<Icon> {
             rgba[index..index + 4].copy_from_slice(if template { &[0, 0, 0, 255] } else { &[240, 196, 72, 255] });
         }
     });
+    if dot {
+        for (x, y) in (0..14).flat_map(|x| (0..14).map(move |y| (x, y))) {
+            // A gap around it, so it is a dot on the mark and not a part of it.
+            let color = if (2..12).contains(&x) && (2..12).contains(&y) { [255, 96, 80, 255] } else { [0; 4] };
+            let index = (((side - 14 + y) * side + side - 14 + x) * 4) as usize;
+            rgba[index..index + 4].copy_from_slice(&color);
+        }
+    }
     Icon::from_rgba(rgba, side, side).map_err(|err| anyhow::anyhow!("shelf icon: {err}"))
 }
 
@@ -627,7 +681,7 @@ pub(crate) fn install_icon() {
 
 /// The number of unread messages on the Dock icon, or none.
 #[cfg(target_os = "macos")]
-pub(crate) fn set_badge(unread: i64) {
+fn set_badge(unread: i64) {
     let Some(marker) = objc2::MainThreadMarker::new() else {
         return;
     };

@@ -12,6 +12,15 @@ autobins = false
 name = "still"
 path = "src/main.rs"
 
+# The same program without a terminal window, for the Start menu. A Mac doesn't need it.
+[[bin]]
+name = "still-app"
+path = "src/main_app.rs"
+required-features = ["app"]
+
+[features]
+app = []
+
 [dependencies]
 anyhow = "1.0.105"
 ar-reshaper = "1.5.0"
@@ -35,6 +44,14 @@ webpki-roots = "1.0.12"
 softbuffer = "0.4"
 tray-icon = { version = "0.28", default-features = false }
 winit = "0.30"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# SQLCipher on OpenSSL, which is built with it. That needs Perl, and not the one that comes with Git.
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+# The version other parts of still already use, so there is one copy of it.
+windows = { version = "0.58", features = ["Data_Pdf", "Foundation", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The sign-in window.
+webview2-com = "0.33"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # SQLCipher on Apple's CommonCrypto. Elsewhere it would need OpenSSL.

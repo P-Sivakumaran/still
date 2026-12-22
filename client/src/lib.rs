@@ -5,6 +5,8 @@
 //! authenticated media path from spec v1.11, and a ciphertext is usable
 //! only after its SHA-256 matches.
 
+#[macro_use]
+pub mod os;
 pub mod app;
 pub mod brand;
 pub mod bridge;

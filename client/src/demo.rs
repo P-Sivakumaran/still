@@ -84,6 +84,8 @@ pub fn reel(kind: Kind) -> Option<Reel> {
 
 pub fn store(chats: usize, messages: usize) -> Result<Store> {
     let mut store = Store::in_memory()?;
+    // Nobody in it is real, so it may be shown to anyone.
+    store.set("screenshots", "yes")?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let mut jpeg = std::io::Cursor::new(Vec::new());
     hill(96).write_to(&mut jpeg, image::ImageFormat::Jpeg)?;

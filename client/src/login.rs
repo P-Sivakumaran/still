@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 /// What to know before linking Messenger.
 pub const ENCRYPTED: [&str; 3] = [
-    "This Mac becomes a new device on your account. Contacts may be told.",
+    concat!("This ", word!(computer), " becomes a new device on your account. Contacts may be told."),
     "Encrypted chats start empty. Older messages stay on your phone.",
     "What you send from here may be missing from Messenger's backup.",
 ];
