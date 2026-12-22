@@ -26,20 +26,20 @@ body:
     id: way
     attributes:
       label: How you opened still
-      options: [Menu bar, Window, Terminal, Demo]
+      options: [Menu bar or tray, Window, Terminal, Demo]
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: still version
-      description: The output of `git rev-parse --short HEAD` in the folder you built from.
+      description: The output of `git rev-parse --short HEAD` in the folder you built from. On Windows, the version in Settings, Apps, Installed apps.
     validations:
       required: true
   - type: input
-    id: macos
+    id: system
     attributes:
-      label: macOS version
-      placeholder: "15.2"
+      label: System and version
+      placeholder: "macOS 15.2, or Windows 11 25H2"
     validations:
       required: true

@@ -1,4 +1,4 @@
-# Runs the tests and the build checks on a Mac. SECURITY.md says these checks run, so keep them all.
+# Runs the tests and the build checks on a Mac and on Windows. SECURITY.md says these checks run, so keep them all.
 name: test
 on:
   push:
@@ -63,3 +63,118 @@ jobs:
       - run: scripts/verify-instagram-build.sh
       - run: scripts/verify-messenger-build.sh
       - run: scripts/verify-signal-build.sh
+
+  windows-app:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      # OpenSSL alone takes minutes to build, and changes only with the lockfile.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            client/target/debug
+          key: windows-app-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: windows-app-${{ hashFiles('client/Cargo.lock') }}-
+      - run: choco install -y --no-progress ffmpeg
+      # Git's own Perl cannot build OpenSSL. Strawberry's can, and has to come first.
+      - run: echo 'C:\Strawberry\perl\bin' >> "$GITHUB_PATH"
+      - run: cargo test --locked --features app --manifest-path client/Cargo.toml -- --skip simplex_chat_listens
+
+  windows-bridges:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Haskell's paths are long, and Windows has a limit.
+      STILL_SIMPLEX_WORK: C:/sx
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: bridges/signal/go.mod
+          cache-dependency-path: bridges/*/go.sum
+      - name: test what needs no build
+        run: |
+          for net in whatsapp instagram messenger; do (cd bridges/$net && go vet ./... && go test ./...); done
+          (cd bridges/simplex && go vet ./... && go test -skip TestLive ./...)
+          (cd bridges/signal && CGO_ENABLED=0 go test ./convert)
+      - run: choco install -y --no-progress protoc nasm ninja
+      - run: |
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'C:\Strawberry\perl\bin' >> "$GITHUB_PATH"
+      # Signal's library and SimpleX's program take long to build, and change only with these files.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            client/target/libsignal/COMMIT
+            client/target/libsignal/*.a
+          key: libsignal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libsignal.sh') }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: simplex
+        with:
+          path: |
+            client/target/simplex/COMMIT
+            client/target/simplex/bin
+          key: simplex-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-simplex.sh', 'scripts/build-simplex-windows.sh', 'scripts/simplex-chat.patch') }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            client/target/release
+            !client/target/release/still*
+            !client/target/release/simplex-chat.exe
+          key: windows-release-${{ hashFiles('client/Cargo.lock') }}
+      - run: scripts/build-bridge.sh
+      - run: scripts/verify-simplex-build.sh
+      - name: two SimpleX profiles talk
+        # Uses SimpleX's own servers, so only when the program is new.
+        if: steps.simplex.outputs.cache-hit != 'true'
+        env:
+          STILL_SIMPLEX_NET: "1"
+        run: cd bridges/simplex && CGO_ENABLED=0 go test -count=1 -timeout 600s -run TestLive .
+      - run: scripts/verify-bridge-build.sh
+      - run: scripts/verify-instagram-build.sh
+      - run: scripts/verify-messenger-build.sh
+      - run: scripts/verify-signal-build.sh
+      - run: scripts/build-windows.sh
+      - name: install it, link in the sandbox, and remove it
+        run: scripts/verify-windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: still-windows-x64
+          path: |
+            client/target/release/still-windows-x64.zip
+            client/target/release/still-windows-x64.zip.sha256
+          compression-level: 0
+
+  release:
+    # For a tag such as v0.2.0, once everything above passed. It makes a draft, and a person publishes it.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [app, bridges, windows-app, windows-bridges]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: the tag is the version still says it is
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" client/Cargo.toml
+      - run: gh run download "$GITHUB_RUN_ID" -n still-windows-x64
+      # Proves that this workflow built the file. SECURITY.md says how to check it.
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-path: still-windows-x64.zip
+      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes still-windows-x64.zip still-windows-x64.zip.sha256

@@ -1,8 +1,13 @@
 #!/bin/sh
-# Builds this checkout and replaces ~/Applications/Still.app, then opens it.
+# Builds this checkout and replaces ~/Applications/Still.app, then opens it. On Windows, it installs what it built.
 # From the app, pass --detach so the rebuild survives the running copy quitting.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/scripts/nets.sh"
+if [ -n "$EXE" ]; then
+  "$root/scripts/build-windows.sh"
+  exec powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/client/target/release/still-windows-x64/install.ps1")"
+fi
 dest="$HOME/Applications/Still.app"
 log="$HOME/Library/Logs/still-update.log"
 # An app opened from Finder has a short PATH, without the build tools.

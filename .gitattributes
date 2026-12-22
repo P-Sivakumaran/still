@@ -1,0 +1,2 @@
+# Git for Windows would otherwise end lines its own way, and a shell there can't run such a script.
+* text=auto eol=lf

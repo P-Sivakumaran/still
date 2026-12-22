@@ -24,5 +24,7 @@ for name in still still-app $(for net in $NETS; do echo "still-$net"; done) simp
 done
 cp "$root/scripts/install.ps1" "$root/LICENSE" "$folder/"
 powershell -NoProfile -Command "Compress-Archive '$(cygpath -w "$folder")\\*' '$(cygpath -w "$folder.zip")'"
+# Installed from here, "update still" builds this checkout again. Installed from the zip, it downloads.
+cygpath -w "$root" > "$folder/source.txt"
 (cd "$out" && sha256sum still-windows-x64.zip | tr -d '*' > still-windows-x64.zip.sha256)
 echo "built $folder.zip"
