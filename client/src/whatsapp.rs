@@ -626,6 +626,7 @@ mod tests {
         assert_eq!(store.chats().unwrap()[0].name, "Ann");
         let err = converse(Net::WhatsApp, fake(r#"read k; printf '%s\n' '{"type":"error","text":"bad\u001b[2J"}'"#), "k", Some(Duration::ZERO), &mut store, None, &mut |_| {});
         assert_eq!(err.unwrap_err().to_string(), "bad[2J");
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

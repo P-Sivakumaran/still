@@ -74,6 +74,14 @@ func OpenDB(path, key string) (*sql.DB, error) {
 	query := url.Values{"vfs": {"adiantum"}, "_txlock": {"immediate"}, "_pragma": {
 		"hexkey('" + key + "')", "busy_timeout(10000)", "foreign_keys(1)", "temp_store(memory)", "secure_delete(1)",
 	}}
+	// The sandbox on Windows opens a file the bridge may use, but not the folders above it. SQLite's
+	// driver looks at all of them for links, unless the path starts in the current folder.
+	if _, err = filepath.EvalSymlinks(path); err != nil {
+		if err = os.Chdir(filepath.Dir(path)); err != nil {
+			return nil, fmt.Errorf("session folder: %w", err)
+		}
+		path = filepath.Base(path)
+	}
 	// SQLite wants file:C:/folder/file on Windows, and a plain path escapes the drive and the slashes wrongly.
 	escaped := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
 	return sql.Open("sqlite3", (&url.URL{Scheme: "file", Opaque: escaped, RawQuery: query.Encode()}).String())
