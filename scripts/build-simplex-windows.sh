@@ -43,7 +43,9 @@ END
 # Windows has no unix package. SimpleX's own build takes it out the same way.
 sed -i 's/, unix /--, unix /' simplex-chat.cabal
 echo "still: compiling simplex-chat"
-"$cabal" update
+# Not in here, because it would fetch the sources, and cabal cannot delete those again on Windows.
+(cd "$work" && "$cabal" update)
+rm -rf dist-newstyle/src
 "$cabal" build -j exe:simplex-chat
 made=$("$cabal" list-bin exe:simplex-chat | tail -n 1 | tr -d '\r')
 cp "$(cygpath -u "$made")" "$bin/simplex-chat.exe"
