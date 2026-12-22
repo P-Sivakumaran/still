@@ -4606,9 +4606,13 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
                 Net::Instagram => ["You sign in on Instagram's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Messenger => ["You sign in on Facebook's own page, in a window that opens.", "enter opens the sign-in page     esc goes back"],
                 Net::Signal => ["still becomes a linked device on your account.", "enter shows the code     esc goes back"],
-                Net::SimpleX => ["still creates a profile on this Mac. an invitation links one person.", "enter shows the invitation     esc goes back"],
+                Net::SimpleX => ["still creates a profile on this Mac. An invitation links one person.", "enter shows the invitation     esc goes back"],
             };
-            let risk = format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.");
+            let risk = if *net == Net::SimpleX {
+                "SimpleX's own program runs on this Mac, and what it saves is not encrypted.".to_string()
+            } else {
+                format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.")
+            };
             let mut lines = vec![format!("Link {name}"), String::new(), how[0].to_string(), risk, String::new()];
             if *net == Net::Messenger {
                 lines.extend(login::ENCRYPTED.map(str::to_string));
@@ -6865,6 +6869,29 @@ mod tests {
         let mut heard = false;
         whatsapp::converse(Net::Instagram, bridge, "k", None, &mut Store::in_memory().unwrap(), None, &mut |note| heard |= matches!(note, Note::Unlinked)).unwrap();
         assert!(heard);
+    }
+
+    #[test]
+    fn every_network_has_its_own_warnings() {
+        let (mut app, _asks, _note) = linked();
+        for net in Net::ALL {
+            assert!(app.warning(Setting::Erase(net)).contains(net.name()), "{}", net.name());
+            let leaving = app.warning(Setting::Account(net));
+            assert!(!leaving.is_empty() && leaving.contains("Meta") == net.copies_login(), "{}", net.name());
+        }
+        app.linking = Some(Linking::Warn(Net::SimpleX));
+        let words = screen(&mut app, 100, 40).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("is not encrypted") && !words.contains("ban an account"), "{words}");
+        app.linking = None;
+        // SimpleX's own file outlives a chat deleted here, so the question says so.
+        assert!(!app.warning(Setting::EraseChat).contains("SimpleX"));
+        let hello = json!({"type": "m.room.message", "event_id": "$sx/1/1", "room_id": "!sx/1", "sender": "@sx/1", "origin_server_ts": now_ms(), "content": {"msgtype": "m.text", "body": "hello"}});
+        app.store.import_bridge(&json!({"events": [hello], "rooms": {"!sx/1": "Bo"}, "me": "@sx/me"})).unwrap();
+        app.reload().unwrap();
+        app.show("!sx/1".to_string()).unwrap();
+        app.pane = Pane::Thread;
+        press(&mut app, &[Key::Char('.')]);
+        assert!(app.settings.is_some() && app.warning(Setting::EraseChat).contains("keeps a copy"));
     }
 
     #[test]

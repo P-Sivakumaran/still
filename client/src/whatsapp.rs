@@ -267,11 +267,11 @@ pub fn run(net: Net, mode: Mode) -> Result<usize> {
             }
             Note::Code(code) => {
                 let how = match net {
-                    Net::Signal => "Signal, Settings, Linked devices, Link a new device",
+                    Net::Signal => "On your phone: Signal, Settings, Linked devices, Link a new device",
                     Net::SimpleX => "The other person scans this in SimpleX",
-                    _ => "WhatsApp, Settings, Linked devices, Link a device",
+                    _ => "On your phone: WhatsApp, Settings, Linked devices, Link a device",
                 };
-                println!("\nOn your phone: {how}.\n");
+                println!("\n{how}.\n");
                 // Black on white whatever the terminal theme.
                 code.iter().for_each(|line| println!("\x1b[38;2;0;0;0;48;2;255;255;255m{line}\x1b[0m"));
             }
