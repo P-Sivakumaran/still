@@ -2,6 +2,8 @@
 
 Three new networks, each built as a bridge like the existing ones. Each milestone is one pull request that leaves `main` working. PRs are stacked: each branches from the one before, and the order is listed in its body. Nothing is merged until the owner says so.
 
+The Windows version has a plan of its own, in [WINDOWS.md](WINDOWS.md).
+
 ## How to resume
 
 1. Read this file (`ROADMAP.md`). The open work is Signal, then SimpleX. iMessage is written below and waits.
