@@ -48,22 +48,13 @@ jobs:
           export PATH="/c/Strawberry/perl/bin:$PATH"
           cargo test --no-fail-fast -- --skip simplex_chat_listens 2>&1 | grep -v ' ok$' | tail -60
           test "${PIPESTATUS[0]}" = 0
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: bridges/signal/go.mod
-          cache-dependency-path: bridges/*/go.sum
-      - name: link
+      - name: sign in
+        if: always()
         run: |
-          out=$PWD/client/target/debug
-          for net in whatsapp instagram messenger; do (cd bridges/$net && CGO_ENABLED=0 go build -trimpath -o $out/still-$net.exe .); done
           set +e
-          for net in whatsapp instagram messenger; do
-            timeout 30 $out/still.exe --$net link > link.txt 2>&1 < /dev/null; echo "$net exit $?"; cut -c1-90 link.txt | sed 's/[^ -~]/#/g' | head -5
-          done
-      - name: look
-        if: always()
-        shell: pwsh
-        run: try/gui.ps1 client/target/debug terminal
-      - name: pictures
-        if: always()
-        run: for f in *.png; do echo "IMG $f"; base64 -w 1000 "$f" | sed "s/^/IMG:$f:/"; done
+          cd client/target/debug
+          sleep 15 | ./still.exe --helper instagram; echo "a ${PIPESTATUS[1]}"
+          ls -la "$LOCALAPPDATA/still"
+          sleep 15 | ./still.exe --helper instagram; echo "b ${PIPESTATUS[1]}"
+          sleep 15 | ./still.exe --helper messenger; echo "c ${PIPESTATUS[1]}"
+          sleep 15 | ./still-app.exe --helper messenger; echo "d ${PIPESTATUS[1]}"

@@ -46,7 +46,8 @@ fn run() -> Result<ExitCode> {
     if let [_, flag, what] = &env::args().collect::<Vec<_>>()[..]
         && flag == "--helper"
     {
-        return Ok(if still_chat::helper::serve(what).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        still_chat::helper::serve(what)?;
+        return Ok(ExitCode::SUCCESS);
     }
     #[cfg(target_os = "windows")]
     if env::args().nth(1).is_some_and(|flag| flag == "--remove-sandboxes") {

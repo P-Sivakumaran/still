@@ -4766,7 +4766,7 @@ fn one_line(text: &str) -> String {
 
 fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, width: usize, style: Style) {
     if buf.area.contains((x, y).into()) {
-        if VISUAL.get() {
+        if orders() {
             buf.set_stringn(x, y, visual(text), width, style);
         } else {
             buf.set_stringn(x, y, text, width, style);
@@ -4775,8 +4775,13 @@ fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, width: usize, style: Style)
 }
 
 thread_local! {
-    /// Set while the pixel window draws. A terminal orders right-to-left text itself.
+    /// Set while the pixel window draws.
     pub static VISUAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether still puts right-to-left text in order. A Mac's terminal does that itself, and Windows' doesn't.
+fn orders() -> bool {
+    VISUAL.get() || cfg!(target_os = "windows")
 }
 
 /// Text in the order it is seen, left to right, with Arabic letters joined.
@@ -4822,7 +4827,7 @@ fn visual(text: &str) -> std::borrow::Cow<'_, str> {
 /// words are found as they are seen. Joined Arabic letters can be a cell off.
 fn cells(text: &str) -> Vec<(std::ops::Range<usize>, usize, usize)> {
     let mut pieces: Vec<_> = text.grapheme_indices(true).map(|(at, piece)| at..at + piece.len()).collect();
-    if VISUAL.get() && text.chars().any(|c| c >= '\u{590}') {
+    if orders() && text.chars().any(|c| c >= '\u{590}') {
         let info = unicode_bidi::BidiInfo::new(text, None);
         if info.has_rtl() {
             let mut seen = Vec::new();
