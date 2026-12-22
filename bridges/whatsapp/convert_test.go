@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -108,7 +109,8 @@ func TestSessionFileIsEncryptedAndPrivate(t *testing.T) {
 	if len(raw) == 0 || bytes.Contains(raw, []byte("SQLite format")) || bytes.Contains(raw, []byte("whatsmeow")) {
 		t.Fatal("the session file is readable without the key")
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+	// Windows keeps no such mode. There the folder is the person's own.
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatal(info.Mode())
 	}
 	if open(strings.Repeat("cd", 32)) == nil {

@@ -53,7 +53,7 @@ func run(mode, dir string) error {
 	if err != nil {
 		return errors.New("cannot find this program")
 	}
-	bin := filepath.Join(filepath.Dir(exe), "simplex-chat")
+	bin := filepath.Join(filepath.Dir(exe), "simplex-chat"+suffix)
 	if _, err = os.Stat(bin); err != nil {
 		return errors.New("simplex-chat is missing; run scripts/build-bridge.sh")
 	}

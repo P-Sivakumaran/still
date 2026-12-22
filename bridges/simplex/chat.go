@@ -82,6 +82,7 @@ func openChat(bin, dir, key string) (*live, error) {
 	cmd := exec.Command(bin, chatArgs(dir, port)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir}
+	hide(cmd)
 	cmd.Stdin = strings.NewReader(key + "\n" + password + "\n")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
