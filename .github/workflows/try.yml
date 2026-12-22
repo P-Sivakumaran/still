@@ -33,28 +33,25 @@ jobs:
         working-directory: client
         run: |
           export PATH="/c/Strawberry/perl/bin:$PATH"
-          cargo build --features app 2>&1 | grep -v '^ *Compiling\|^ *Download' | tail -900
+          python - <<'END'
+          p='src/helper.rs'; s=open(p,encoding='utf8').read()
+          a='command.args(["--helper", net.slug()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());'
+          assert a in s
+          open(p,'w',encoding='utf8',newline='\n').write(s.replace(a,a.replace('Stdio::null()','Stdio::inherit()')))
+          END
+          cargo build --features app 2>&1 | grep -v '^ *Compiling\|^ *Download' | tail -100
           test "${PIPESTATUS[0]}" = 0
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        if: always()
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          path: |
-            ~/.cargo/registry
-            client/target/debug
-          key: try-client-${{ github.run_id }}
-      - name: tests
-        working-directory: client
+          go-version-file: bridges/signal/go.mod
+          cache-dependency-path: bridges/*/go.sum
+      - name: link
         run: |
-          export PATH="/c/Strawberry/perl/bin:$PATH"
-          cargo test --no-fail-fast -- --skip simplex_chat_listens 2>&1 | grep -v ' ok$' | tail -60
-          test "${PIPESTATUS[0]}" = 0
-      - name: sign in
-        if: always()
-        run: |
+          out=$PWD/client/target/debug
+          for net in instagram messenger; do (cd bridges/$net && CGO_ENABLED=0 go build -trimpath -o $out/still-$net.exe .); done
           set +e
-          cd client/target/debug
-          sleep 15 | ./still.exe --helper instagram; echo "a ${PIPESTATUS[1]}"
-          ls -la "$LOCALAPPDATA/still"
-          sleep 15 | ./still.exe --helper instagram; echo "b ${PIPESTATUS[1]}"
-          sleep 15 | ./still.exe --helper messenger; echo "c ${PIPESTATUS[1]}"
-          sleep 15 | ./still-app.exe --helper messenger; echo "d ${PIPESTATUS[1]}"
+          for net in instagram messenger; do
+            timeout 30 $out/still.exe --$net link > link.txt 2>&1 < /dev/null & 
+            for i in 1 2 3 4 5 6 7 8; do sleep 2; echo "-- $i"; tail -n 3 link.txt | cut -c1-150; tasklist | grep -i 'still\|webview' | head -5; done
+            wait; echo "$net $?"; cut -c1-150 link.txt
+          done
