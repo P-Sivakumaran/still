@@ -1,4 +1,5 @@
 // still-simplex starts the simplex-chat built beside it.
+// It keeps the key of that program's databases, and the password of its socket is new each time.
 // Link shows a one-time invitation. Text in both directions is saved.
 // shortcut: the invitation is shown only in link mode. A later sync stays connected and does not show it again.
 package main
@@ -36,7 +37,8 @@ func run(mode, dir string) error {
 		return err
 	}
 	defer db.Close()
-	if err = db.Ping(); err != nil {
+	keep, err := openSaved(db)
+	if err != nil {
 		if mode == "link" {
 			_ = os.Remove(session)
 		}
@@ -55,16 +57,35 @@ func run(mode, dir string) error {
 	if _, err = os.Stat(bin); err != nil {
 		return errors.New("simplex-chat is missing; run scripts/build-bridge.sh")
 	}
-	ready, err := serve(mode, dir, bin)
-	if err != nil && mode == "link" && !ready {
+	key, err := keep.key()
+	if err != nil {
+		return errors.New("open session")
+	}
+	fresh := key == ""
+	if fresh {
+		if mode != "link" {
+			return errPlain
+		}
+		// What an unfinished link left here cannot be opened with a new key.
+		forget(dir)
+		if key, err = newSecret(); err != nil {
+			return errors.New("could not make a key")
+		}
+		if err = keep.setKey(key); err != nil {
+			return errors.New("could not keep the key")
+		}
+	}
+	ready, err := serve(mode, dir, bin, key, keep)
+	// Only a profile made just now may go. An older one has people in it.
+	if err != nil && fresh && !ready {
+		forget(dir)
 		_ = os.Remove(session)
-		_ = os.Remove(filepath.Join(dir, "invite"))
 	}
 	return err
 }
 
-func serve(mode, dir, bin string) (bool, error) {
-	chat, err := openChat(bin, dir)
+func serve(mode, dir, bin, key string, keep saved) (bool, error) {
+	chat, err := openChat(bin, dir, key)
 	if err != nil {
 		return false, err
 	}
@@ -88,7 +109,7 @@ func serve(mode, dir, bin string) (bool, error) {
 		}
 	}
 	if mode == "link" {
-		if err = showInvite(chat, dir, id); err != nil {
+		if err = showInvite(chat, keep, id); err != nil {
 			return false, err
 		}
 	} else {
@@ -103,19 +124,15 @@ func serve(mode, dir, bin string) (bool, error) {
 	}()
 	linked := mode != "link"
 	for raw := range chat.events {
-		accept(dir, raw, &linked)
+		accept(keep, raw, &linked)
 	}
 	return true, errors.New("simplex-chat stopped")
 }
 
-func showInvite(chat *live, dir string, userID int64) error {
-	path := filepath.Join(dir, "invite")
-	if saved, err := os.ReadFile(path); err == nil {
-		link := strings.TrimSpace(string(saved))
-		if link != "" && !strings.ContainsAny(link, "\r\n") {
-			pipe.Emit(pipe.Object{"type": "qr", "code": link})
-			return nil
-		}
+func showInvite(chat *live, keep saved, userID int64) error {
+	if link, err := keep.invite(); err == nil && link != "" {
+		pipe.Emit(pipe.Object{"type": "qr", "code": link})
+		return nil
 	}
 	resp, err := chat.ask(fmt.Sprintf("/_connect %d", userID))
 	if err != nil || respType(resp) != "invitation" {
@@ -125,22 +142,26 @@ func showInvite(chat *live, dir string, userID int64) error {
 	if link == "" || strings.ContainsAny(link, "\r\n") {
 		return errors.New("could not create an invitation")
 	}
-	if err = os.WriteFile(path, []byte(link), 0o600); err != nil {
+	if err = keep.setInvite(link); err != nil {
 		return errors.New("could not keep the invitation")
 	}
 	pipe.Emit(pipe.Object{"type": "qr", "code": link})
 	return nil
 }
 
-func accept(dir string, raw []byte, linked *bool) {
+func accept(keep saved, raw []byte, linked *bool) {
 	batch, kind := batchOf(raw)
 	if batch == nil {
 		return
 	}
 	pipe.Deliver(batch)
-	if kind == "contact" && !*linked {
+	if kind != "contact" {
+		return
+	}
+	// It works once, whenever the other person uses it.
+	_ = keep.setInvite("")
+	if !*linked {
 		*linked = true
-		_ = os.Remove(filepath.Join(dir, "invite"))
 		pipe.Emit(pipe.Object{"type": "linked"})
 	}
 }
@@ -171,8 +192,11 @@ func outgoing(chat *live, line string) {
 	pipe.Emit(pipe.Object{"type": "sent", "n": req.N})
 }
 
+// forget deletes simplex-chat's files. Older builds also left an invitation and a log.
 func forget(dir string) {
-	_ = os.Remove(filepath.Join(dir, "invite"))
+	for _, name := range []string{"invite", "chat.log"} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 	matches, _ := filepath.Glob(filepath.Join(dir, "chat_*.db*"))
 	for _, name := range matches {
 		_ = os.Remove(name)

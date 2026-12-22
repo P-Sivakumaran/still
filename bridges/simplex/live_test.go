@@ -67,7 +67,7 @@ func TestLiveInvitationAndText(t *testing.T) {
 
 func startLive(t *testing.T, bin string) *live {
 	t.Helper()
-	chat, err := openChat(bin, t.TempDir())
+	chat, err := openChat(bin, t.TempDir(), testKey)
 	if err != nil {
 		t.Fatal(err)
 	}

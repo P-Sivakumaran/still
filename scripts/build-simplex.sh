@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds simplex-chat from the pinned stable commit. Nothing is downloaded prebuilt.
+# simplex-chat.patch makes it take a database key, and a password for its socket, on stdin.
 # The compiler and the result stay under client/target, which is not committed.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -7,11 +8,14 @@ cache="$root/client/target/simplex"
 commit=67637ca92d2e171d705c81ae871e154016707f4e
 src="$cache/src"
 out="$cache/bin/simplex-chat"
+patch="$root/scripts/simplex-chat.patch"
+made="$commit $(shasum -a 256 "$patch" | cut -d " " -f 1)"
 ghcup="$cache/.ghcup"
-if [ -f "$cache/COMMIT" ] && [ "$(cat "$cache/COMMIT")" = "$commit" ] && [ -x "$out" ]; then
+if [ -f "$cache/COMMIT" ] && [ "$(cat "$cache/COMMIT")" = "$made" ] && [ -x "$out" ]; then
   exit 0
 fi
-openssl=$(/opt/homebrew/bin/brew --prefix openssl@3 2>/dev/null || true)
+# Homebrew is in /opt/homebrew on Apple silicon and in /usr/local on Intel.
+openssl=$(PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" brew --prefix openssl@3 2>/dev/null || true)
 if [ -z "$openssl" ] || [ ! -d "$openssl/include" ]; then
   echo "brew install openssl@3 first; SimpleX will not build against LibreSSL" >&2
   exit 1
@@ -30,6 +34,9 @@ if [ "$(git -C "$src" rev-parse HEAD 2>/dev/null || true)" != "$commit" ]; then
   git -C "$src" fetch --depth 1 origin "$commit"
   git -C "$src" checkout --detach FETCH_HEAD
 fi
+# Clean first, so a changed patch never lands on top of an old one.
+git -C "$src" checkout --force "$commit" -- apps/simplex-chat
+git -C "$src" apply "$patch"
 export GHCUP_INSTALL_BASE_PREFIX="$cache"
 export PATH="$ghcup/bin:$PATH"
 if [ ! -x "$ghcup/bin/ghcup" ]; then
@@ -60,5 +67,5 @@ echo "still: compiling simplex-chat"
 cabal update
 cabal install exe:simplex-chat --installdir="$cache/bin" --install-method=copy --overwrite-policy=always
 [ -x "$out" ]
-printf '%s\n' "$commit" > "$cache/COMMIT"
+printf '%s\n' "$made" > "$cache/COMMIT"
 echo "STILL_SIMPLEX_BUILD_OK $out"

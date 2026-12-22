@@ -4609,7 +4609,7 @@ fn draw_link(buf: &mut Buffer, area: Rect, look: &Theme, linking: &Linking, stat
                 Net::SimpleX => ["still creates a profile on this Mac. An invitation links one person.", "enter shows the invitation     esc goes back"],
             };
             let risk = if *net == Net::SimpleX {
-                "SimpleX's own program runs on this Mac, and what it saves is not encrypted.".to_string()
+                "SimpleX has no account to ban. still runs SimpleX's own program on this Mac.".to_string()
             } else {
                 format!("{name} does not allow unofficial apps, and it can lock or ban an account that uses one.")
             };
@@ -6881,7 +6881,7 @@ mod tests {
         }
         app.linking = Some(Linking::Warn(Net::SimpleX));
         let words = screen(&mut app, 100, 40).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(words.contains("is not encrypted") && !words.contains("ban an account"), "{words}");
+        assert!(words.contains("no account to ban") && !words.contains("does not allow"), "{words}");
         app.linking = None;
         // SimpleX's own file outlives a chat deleted here, so the question says so.
         assert!(!app.warning(Setting::EraseChat).contains("SimpleX"));

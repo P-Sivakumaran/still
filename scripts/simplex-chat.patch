@@ -1,0 +1,77 @@
+diff --git a/apps/simplex-chat/Main.hs b/apps/simplex-chat/Main.hs
+index f0501fe..a5949d2 100644
+--- a/apps/simplex-chat/Main.hs
++++ b/apps/simplex-chat/Main.hs
+@@ -4,11 +4,18 @@ import Server (simplexChatServer)
+ import Simplex.Chat.Badges.CLI (runBadgeCommand)
+ import Simplex.Chat.Terminal (terminalChatConfig)
+ import Simplex.Chat.Terminal.Main (simplexChatCLI)
+-import System.Environment (getArgs)
++import System.Environment (getArgs, withArgs)
+ 
+ main :: IO ()
+ main = do
+   args <- getArgs
+   case args of
+     ("badge" : _) -> runBadgeCommand args
+-    _ -> simplexChatCLI terminalChatConfig (Just simplexChatServer)
++    -- still: the first line of standard input is the database key, the second is the password of the socket.
++    -- Other programs can read a program's arguments and environment, but not this.
++    -- withArgs changes only what getArgs answers in here, so the key never shows in a list of processes.
++    _ -> do
++      dbPass <- getLine
++      socketPassword <- getLine
++      withArgs (args <> ["--key", dbPass]) $
++        simplexChatCLI terminalChatConfig (Just $ simplexChatServer socketPassword)
+diff --git a/apps/simplex-chat/Server.hs b/apps/simplex-chat/Server.hs
+index b84bf8b..38b5fa1 100644
+--- a/apps/simplex-chat/Server.hs
++++ b/apps/simplex-chat/Server.hs
+@@ -18,6 +18,7 @@ import Data.Aeson (FromJSON, ToJSON (..))
+ import qualified Data.Aeson as J
+ import qualified Data.Aeson.TH as JQ
+ import Data.Text (Text)
++import qualified Data.Text as T
+ import Data.Text.Encoding (encodeUtf8)
+ import GHC.Generics (Generic)
+ import Network.Socket
+@@ -67,9 +68,9 @@ instance ToJSON (CSRBody r) => ToJSON (ChatSrvResponse r) where
+   toEncoding = $(JQ.mkToEncoding defaultJSON ''ChatSrvResponse)
+   toJSON = $(JQ.mkToJSON defaultJSON ''ChatSrvResponse)
+ 
+-simplexChatServer :: ServiceName -> ChatConfig -> ChatOpts -> IO ()
+-simplexChatServer chatPort cfg opts =
+-  simplexChatCore cfg opts . const $ runChatServer defaultChatServerConfig {chatPort}
++simplexChatServer :: String -> ServiceName -> ChatConfig -> ChatOpts -> IO ()
++simplexChatServer socketPassword chatPort cfg opts =
++  simplexChatCore cfg opts . const $ runChatServer socketPassword defaultChatServerConfig {chatPort}
+ 
+ data ChatServerConfig = ChatServerConfig
+   { chatPort :: ServiceName,
+@@ -94,8 +95,8 @@ newChatServerClient qSize = do
+   sndQ <- newTBQueue qSize
+   pure ChatClient {rcvQ, sndQ}
+ 
+-runChatServer :: ChatServerConfig -> ChatController -> IO ()
+-runChatServer ChatServerConfig {chatPort, clientQSize} cc = do
++runChatServer :: String -> ChatServerConfig -> ChatController -> IO ()
++runChatServer socketPassword ChatServerConfig {chatPort, clientQSize} cc = do
+   started <- newEmptyTMVarIO
+   runLocalTCPServer started chatPort $ \sock -> do
+     ws <- liftIO $ getConnection sock
+@@ -104,7 +105,14 @@ runChatServer ChatServerConfig {chatPort, clientQSize} cc = do
+     raceAny_ [send ws c, client c, output c, receive ws c]
+       `finally` clientDisconnected c
+   where
+-    getConnection sock = WS.makePendingConnection sock WS.defaultConnectionOptions >>= WS.acceptRequest
++    -- still: the path is the password. Without it, any program or web page on this computer could use this chat.
++    getConnection sock = do
++      pendingConn <- WS.makePendingConnection sock WS.defaultConnectionOptions
++      if WS.requestPath (WS.pendingRequest pendingConn) == encodeUtf8 (T.pack $ '/' : socketPassword)
++        then WS.acceptRequest pendingConn
++        else do
++          WS.rejectRequest pendingConn "wrong password"
++          throwIO $ userError "wrong password"
+     send ws ChatClient {sndQ} =
+       forever $
+         atomically (readTBQueue sndQ) >>= \(ACR r) -> WS.sendTextData ws (J.encode r)

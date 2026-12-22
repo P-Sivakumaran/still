@@ -63,7 +63,12 @@ func canSend(req pipe.Request, err error) bool {
 type sxMsg struct {
 	Type    string    `json:"type"`
 	Items   []sxItem  `json:"chatItems"`
+	Gone    []sxGone  `json:"chatItemDeletions"`
 	Contact sxContact `json:"contact"`
+}
+
+type sxGone struct {
+	Item sxItem `json:"deletedChatItem"`
 }
 
 type sxItem struct {
@@ -79,6 +84,11 @@ type sxItem struct {
 			ID   int64           `json:"itemId"`
 			Ts   json.RawMessage `json:"itemTs"`
 			Text string          `json:"itemText"`
+			// Timed is set on a message that disappears. DeleteAt comes once its time runs.
+			Timed *struct {
+				Seconds  int64           `json:"ttl"`
+				DeleteAt json.RawMessage `json:"deleteAt"`
+			} `json:"itemTimed"`
 		} `json:"meta"`
 		Content struct {
 			Type string `json:"type"`
@@ -131,9 +141,54 @@ func batchOf(raw []byte) (pipe.Object, string) {
 			batch["rooms"] = rooms
 		}
 		return batch, "text"
+	case "chatItemsDeleted":
+		events := []pipe.Object{}
+		for _, gone := range msg.Gone {
+			if ev := deletion(gone.Item); ev != nil {
+				events = append(events, ev)
+			}
+		}
+		if len(events) == 0 {
+			return nil, ""
+		}
+		return pipe.Object{"me": me, "events": events}, "text"
 	default:
 		return nil, ""
 	}
+}
+
+// deletion takes a message out of still. SimpleX has checked who asked, or that its time was up.
+func deletion(item sxItem) pipe.Object {
+	id, message := item.Info.Contact.ID, item.Item.Meta.ID
+	if item.Info.Type != "direct" || id <= 0 || message <= 0 {
+		return nil
+	}
+	target := fmt.Sprintf("$sx/%d/%d", id, message)
+	return pipe.Object{
+		"type":        "m.room.redaction",
+		"event_id":    target + "/deleted",
+		"room_id":     fmt.Sprintf("!sx/%d", id),
+		"sender":      fmt.Sprintf("@sx/%d", id),
+		"redacts":     target,
+		"still.admin": true,
+	}
+}
+
+// ends is when a disappearing message goes, in milliseconds, or 0 for one that stays. SimpleX
+// starts the clock of a message you got when you read it. still never says you did, so it
+// counts from now, when the message is saved.
+func ends(item sxItem, now time.Time) int64 {
+	timed := item.Item.Meta.Timed
+	if timed == nil {
+		return 0
+	}
+	if at, ok := parseTime(timed.DeleteAt); ok {
+		return at.UnixMilli()
+	}
+	if timed.Seconds <= 0 {
+		return 0
+	}
+	return now.Add(time.Duration(timed.Seconds) * time.Second).UnixMilli()
 }
 
 func contactBatch(c sxContact) pipe.Object {
@@ -174,15 +229,21 @@ func oneText(item sxItem) (pipe.Object, string, string) {
 		name = "me"
 		shown = ""
 	}
-	return pipe.Object{
+	content := pipe.Object{"msgtype": "m.text", "body": text}
+	event := pipe.Object{
 		"type":             "m.room.message",
 		"event_id":         fmt.Sprintf("$sx/%d/%d", id, item.Item.Meta.ID),
 		"room_id":          room,
 		"sender":           sender,
 		"origin_server_ts": when(item.Item.Meta.Ts),
 		"still.name":       name,
-		"content":          pipe.Object{"msgtype": "m.text", "body": text},
-	}, room, shown
+		"content":          content,
+	}
+	if end := ends(item, time.Now()); end > 0 {
+		event["still.expires_ts"] = end
+		content["com.beeper.disappearing_timer"] = pipe.Object{"type": "after_send"}
+	}
+	return event, room, shown
 }
 
 func label(c sxContact) string {
@@ -196,15 +257,22 @@ func label(c sxContact) string {
 }
 
 func when(raw json.RawMessage) int64 {
+	if t, ok := parseTime(raw); ok {
+		return t.UnixMilli()
+	}
+	return time.Now().UnixMilli()
+}
+
+func parseTime(raw json.RawMessage) (time.Time, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
 			if t, err := time.Parse(layout, s); err == nil {
-				return t.UnixMilli()
+				return t, true
 			}
 		}
 	}
-	return time.Now().UnixMilli()
+	return time.Time{}, false
 }
 
 func userID(raw []byte) (int64, bool) {

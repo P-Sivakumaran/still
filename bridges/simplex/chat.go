@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +21,16 @@ import (
 	"time"
 )
 
+var (
+	errRefused = errors.New("simplex-chat refused the connection")
+	errPlain   = errors.New("SimpleX was linked before still encrypted its files. Unlink it in settings, then link it again")
+	errOpen    = errors.New("simplex-chat was built without still's changes; run scripts/build-bridge.sh")
+)
+
 // Talk starts simplex-chat and checks that /user comes back on its localhost socket.
 // The server does not listen until a profile exists, or it waits on stdin for a name.
-func Talk(bin, dir string) (string, error) {
-	chat, err := openChat(bin, dir)
+func Talk(bin, dir, key string) (string, error) {
+	chat, err := openChat(bin, dir, key)
 	if err != nil {
 		return "", err
 	}
@@ -40,7 +48,6 @@ func Talk(bin, dir string) (string, error) {
 type live struct {
 	cmd    *exec.Cmd
 	exited chan struct{}
-	log    *os.File
 	conn   net.Conn
 	br     *bufio.Reader
 	mu     sync.Mutex
@@ -51,36 +58,39 @@ type live struct {
 	stop   sync.Once
 }
 
-func openChat(bin, dir string) (*live, error) {
+// openChat starts simplex-chat. The key of its database and the password of its socket go in on
+// stdin, because other programs can read a program's arguments and environment.
+func openChat(bin, dir, key string) (*live, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
+	}
+	// Older builds kept its output here, and it prints every message you send.
+	if err := os.Remove(filepath.Join(dir, "chat.log")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if plain(dir) {
+		return nil, errPlain
 	}
 	port, err := freePort()
 	if err != nil {
 		return nil, err
 	}
-	logFile, err := os.Create(filepath.Join(dir, "chat.log"))
+	password, err := newSecret()
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(bin, chatArgs(dir, port)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "TMPDIR=" + dir}
-	stdin := empty()
-	cmd.Stdin = stdin
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	cmd.Stdin = strings.NewReader(key + "\n" + password + "\n")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
 	if err = cmd.Start(); err != nil {
-		logFile.Close()
 		return nil, err
-	}
-	if stdin != nil {
-		stdin.Close()
 	}
 	chat := &live{
 		cmd:    cmd,
 		exited: make(chan struct{}),
-		log:    logFile,
 		wait:   map[string]chan []byte{},
 		events: make(chan []byte, 256),
 	}
@@ -97,9 +107,13 @@ func openChat(bin, dir string) (*live, error) {
 			return nil, errors.New("simplex-chat stopped before it answered")
 		default:
 		}
-		conn, br, err := dialWS(port)
+		conn, br, err := dialWS(port, password)
 		if err == nil {
 			chat.conn = conn
+			if err = locked(port, dir); err != nil {
+				chat.Close()
+				return nil, err
+			}
 			chat.br = br
 			go chat.read()
 			return chat, nil
@@ -123,10 +137,6 @@ func (c *live) Close() {
 	}
 	if c.exited != nil {
 		<-c.exited
-	}
-	if c.log != nil {
-		_ = c.log.Close()
-		c.log = nil
 	}
 	c.finish()
 }
@@ -237,16 +247,51 @@ func freePort() (string, error) {
 	return fmt.Sprint(port), nil
 }
 
-func empty() *os.File {
-	f, err := os.Open(os.DevNull)
-	if err != nil {
-		return nil
+// newSecret is 32 random bytes, as hex.
+func newSecret() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
 	}
-	return f
+	return hex.EncodeToString(raw), nil
+}
+
+// plain says whether a database of simplex-chat is there without encryption.
+func plain(dir string) bool {
+	for _, name := range []string{"chat_chat.db", "chat_agent.db"} {
+		file, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		head := make([]byte, 16)
+		_, err = io.ReadFull(file, head)
+		file.Close()
+		if err == nil && bytes.Equal(head, []byte("SQLite format 3\x00")) {
+			return true
+		}
+	}
+	return false
+}
+
+// locked refuses a simplex-chat that ignores the password or the key, such as one built without
+// scripts/simplex-chat.patch. Any program, and any web page, could use its socket.
+func locked(port, dir string) error {
+	conn, _, err := dialWS(port, "")
+	if err == nil {
+		conn.Close()
+		return errOpen
+	}
+	if !errors.Is(err, errRefused) {
+		return err
+	}
+	if plain(dir) {
+		return errOpen
+	}
+	return nil
 }
 
 func command(port, corr, cmd string) (string, error) {
-	conn, br, err := dialWS(port)
+	conn, br, err := dialWS(port, "")
 	if err != nil {
 		return "", err
 	}
@@ -277,7 +322,8 @@ func command(port, corr, cmd string) (string, error) {
 	}
 }
 
-func dialWS(port string) (net.Conn, *bufio.Reader, error) {
+// dialWS connects with the password as the path. Its first bytes are the only place it is sent.
+func dialWS(port, password string) (net.Conn, *bufio.Reader, error) {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 2*time.Second)
 	if err != nil {
 		return nil, nil, err
@@ -293,7 +339,7 @@ func dialWS(port string) (net.Conn, *bufio.Reader, error) {
 	if _, err = rand.Read(key); err != nil {
 		return fail(err)
 	}
-	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", port, base64.StdEncoding.EncodeToString(key))
+	req := fmt.Sprintf("GET /%s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", password, port, base64.StdEncoding.EncodeToString(key))
 	if _, err = conn.Write([]byte(req)); err != nil {
 		return fail(err)
 	}
@@ -303,7 +349,7 @@ func dialWS(port string) (net.Conn, *bufio.Reader, error) {
 		return fail(err)
 	}
 	if !strings.Contains(status, " 101 ") {
-		return fail(fmt.Errorf("websocket: %s", strings.TrimSpace(status)))
+		return fail(fmt.Errorf("%w: %s", errRefused, strings.TrimSpace(status)))
 	}
 	for {
 		line, err := br.ReadString('\n')
