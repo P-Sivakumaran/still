@@ -29,6 +29,8 @@ pub(super) enum Row {
     Seen,
     /// Tell WhatsApp what was read here.
     Tell,
+    /// Screenshots, on Windows, which takes them by itself.
+    Shots,
     Ready,
     Fold,
     Archived,
@@ -70,7 +72,7 @@ fn yes(on: bool) -> String {
 impl App {
     fn setting_rows(&self) -> Vec<Row> {
         if self.settings.as_ref().is_some_and(|settings| settings.room.is_some()) {
-            return vec![Row::Head("only on this Mac"), Row::Pinned, Row::Mute, Row::Archive, Row::Unseen, Row::Find, Row::EraseChat];
+            return vec![Row::Head(concat!("only on this ", word!(computer))), Row::Pinned, Row::Mute, Row::Archive, Row::Unseen, Row::Find, Row::EraseChat];
         }
         let mut rows = vec![Row::Head("look"), Row::Theme, Row::List, Row::Fold, Row::Photos, Row::Media];
         if self.shelf {
@@ -82,6 +84,9 @@ impl App {
         rows.extend([Row::Head("privacy"), Row::HideWindow]);
         if self.shelf {
             rows.push(Row::HidePanel);
+        }
+        if cfg!(target_os = "windows") {
+            rows.push(Row::Shots);
         }
         rows.extend([Row::Seen, Row::Tell, Row::Head("messages"), Row::Ready, Row::Nudge]);
         if !self.archived.is_empty() {
@@ -132,20 +137,21 @@ impl App {
             Row::PanelSize => ("panel size", self.panel_size()?, "or drag an edge of the panel"),
             Row::HideWindow => ("hide words in window", yes(self.hides[0]), "shown only under the pointer"),
             Row::HidePanel => ("hide words in panel", yes(self.hides[1]), "shown only under the pointer"),
-            Row::Seen => ("keep who has seen", yes(self.shows_seen), "stays on this Mac. no erases it"),
+            Row::Seen => ("keep who has seen", yes(self.shows_seen), concat!("stays on this ", word!(computer), ". no erases it")),
             Row::Tell => ("tell WhatsApp I read", yes(self.tells), "clears it on your phone. blue ticks"),
+            Row::Shots => ("allow screenshots", yes(!self.shy), "Recall and shared screens see still too"),
             Row::Ready => ("type right away", yes(self.ready), "opening a chat starts a message"),
             Row::Fold => ("fold chat list", yes(self.folded), "a wide window shows only the chat"),
             Row::Archived => ("show archived", yes(self.shows_archived), "until still closes"),
-            Row::Erase(_) => ("  saved messages", "delete".to_string(), "from this Mac. it asks first"),
+            Row::Erase(_) => ("  saved messages", "delete".to_string(), concat!("from this ", word!(computer), ". it asks first")),
             Row::Pinned => ("keep at the top", yes(self.pinned.contains(room)), "above newer chats"),
             Row::Mute => ("mute", yes(self.muted.contains(room)), "no nudge, and no count"),
             Row::Archive => ("archive", yes(self.archived.contains(room)), "out of the list until someone writes"),
             Row::Unseen => ("mark unseen", String::new(), "the network is not told"),
             Row::Find => ("find in this chat", String::new(), "looks for words"),
-            Row::EraseChat => ("delete this chat", String::new(), "from this Mac. it asks first"),
-            Row::Nudge => ("nudge", yes(self.nudges), "the Dock icon bounces once"),
-            Row::Count => ("unread count", yes(self.counts), "in the menu bar and the Dock"),
+            Row::EraseChat => ("delete this chat", String::new(), concat!("from this ", word!(computer), ". it asks first")),
+            Row::Nudge => ("nudge", yes(self.nudges), word!(nudge)),
+            Row::Count => ("unread count", yes(self.counts), concat!("in the ", word!(tray), " and the ", word!(dock))),
             Row::Account(net) => (net.name(), self.account(net).to_string(), if linked(net) { "enter unlinks it. it asks first" } else { "enter links it" }),
             Row::Pin => ("Messenger history", "skipped".to_string(), "enter asks for the PIN next time"),
             Row::Top if self.panel && self.setting("panel-loose")?.as_deref() != Some("yes") => ("keep on top", "yes".to_string(), "move the panel first to change this"),
@@ -395,6 +401,10 @@ impl App {
                 self.hides[1] = !self.hides[1];
                 self.store.set("hide-panel", keep(self.hides[1]))?;
             }
+            Row::Shots => {
+                self.shy = !self.shy;
+                self.store.set("screenshots", keep(!self.shy))?;
+            }
             Row::Ready => {
                 self.ready = !self.ready;
                 self.store.set("ready", keep(self.ready))?;
@@ -466,22 +476,22 @@ impl App {
     /// What the row warns about before `y`.
     pub(super) fn warning(&self, row: Row) -> &'static str {
         match row {
-            Row::Erase(Net::WhatsApp) => "Delete the saved WhatsApp messages from this Mac? Your phone keeps its own. Linking again brings back only some.",
-            Row::Erase(Net::Instagram) => "Delete the saved Instagram messages from this Mac? Your account keeps its own. Linking again brings back only some.",
-            Row::Erase(Net::Messenger) => "Delete the saved Messenger messages from this Mac? Your account keeps its own. Linking again brings back only some.",
-            Row::Erase(Net::Signal) => "Delete the saved Signal messages from this Mac? Your phone keeps its own. Linking again does not bring them back.",
-            Row::Erase(Net::SimpleX) => "Delete the saved SimpleX messages from this Mac? The other person keeps theirs.",
+            Row::Erase(Net::WhatsApp) => concat!("Delete the saved WhatsApp messages from this ", word!(computer), "? Your phone keeps its own. Linking again brings back only some."),
+            Row::Erase(Net::Instagram) => concat!("Delete the saved Instagram messages from this ", word!(computer), "? Your account keeps its own. Linking again brings back only some."),
+            Row::Erase(Net::Messenger) => concat!("Delete the saved Messenger messages from this ", word!(computer), "? Your account keeps its own. Linking again brings back only some."),
+            Row::Erase(Net::Signal) => concat!("Delete the saved Signal messages from this ", word!(computer), "? Your phone keeps its own. Linking again does not bring them back."),
+            Row::Erase(Net::SimpleX) => concat!("Delete the saved SimpleX messages from this ", word!(computer), "? The other person keeps theirs."),
             // SimpleX's program keeps its own copy, and has no phone.
             Row::EraseChat if self.settings.as_ref().and_then(|settings| settings.room.as_deref()).is_some_and(|room| Net::SimpleX.owns(room)) => {
-                "Delete this chat from still? There is no undo. SimpleX's own file on this Mac keeps a copy until you unlink SimpleX."
+                concat!("Delete this chat from still? There is no undo. SimpleX's own file on this ", word!(computer), " keeps a copy until you unlink SimpleX.")
             }
-            Row::EraseChat => "Delete this chat from this Mac? There is no undo. Your phone and the other person keep theirs.",
+            Row::EraseChat => concat!("Delete this chat from this ", word!(computer), "? There is no undo. Your phone and the other person keep theirs."),
             Row::Seen => "This erases who has seen your messages, and when.",
             Row::Tell => "Opening a WhatsApp chat here will clear it on your phone. People will also see blue ticks, unless read receipts are off in WhatsApp's own privacy settings.",
             Row::Update => "still will restart. Unsent messages will be lost.",
-            Row::Account(Net::WhatsApp) => "This logs still out of WhatsApp. Linking again needs your phone. Saved messages stay on this Mac.",
-            Row::Account(Net::SimpleX) => "This deletes the SimpleX profile on this Mac. There is no undo, and the people you talk to there need a new invitation. Saved messages stay.",
-            Row::Account(Net::Signal) => "This logs still out of Signal. Linking again needs your phone. Saved messages stay on this Mac.",
+            Row::Account(Net::WhatsApp) => concat!("This logs still out of WhatsApp. Linking again needs your phone. Saved messages stay on this ", word!(computer), "."),
+            Row::Account(Net::SimpleX) => concat!("This deletes the SimpleX profile on this ", word!(computer), ". There is no undo, and the people you talk to there need a new invitation. Saved messages stay."),
+            Row::Account(Net::Signal) => concat!("This logs still out of Signal. Linking again needs your phone. Saved messages stay on this ", word!(computer), "."),
             Row::Account(Net::Instagram | Net::Messenger) => "This deletes the login here, but Meta keeps it open until you log it out: Settings, Accounts Center, Password and security, Where you're logged in. Saved messages stay.",
             _ => "",
         }
@@ -513,7 +523,7 @@ impl App {
             Row::EraseChat => {
                 if let Some(room) = self.settings.take().and_then(|settings| settings.room) {
                     self.erase(&room, false)?;
-                    self.status = "deleted from this Mac".to_string();
+                    self.status = concat!("deleted from this ", word!(computer)).to_string();
                 }
             }
             Row::Account(net) => {

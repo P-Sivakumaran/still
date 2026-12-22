@@ -150,6 +150,21 @@ fn add_clamp(current: u16, delta: i32, last: u16) -> u16 {
     }
 }
 
+/// What a Windows text field does with a key, as the one a Mac's uses for the same thing. The key
+/// that copies also moves by words there, and Home and End stay on their line.
+pub fn windows_text(key: Key, mods: Mods) -> (Key, Mods) {
+    let held = mods.logo || mods.ctrl;
+    let alone = Mods { shift: mods.shift, ..Mods::default() };
+    match key {
+        Key::Left | Key::Right | Key::Backspace | Key::Delete if held && !mods.alt => (key, Mods { alt: true, ..alone }),
+        Key::Home | Key::End if held && !mods.alt => (key, alone),
+        Key::Home if !mods.alt => (Key::Left, Mods { logo: true, ..alone }),
+        Key::End if !mods.alt => (Key::Right, Mods { logo: true, ..alone }),
+        Key::Char('y') if mods.logo && !mods.alt => (key, Mods { ctrl: true, ..alone }),
+        _ => (key, mods),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +226,16 @@ mod tests {
         let clicked = focus_click(Focus { scroll: 2, selected: Some(2) }, 4, 30);
         assert_eq!(clicked.scroll, 2);
         assert_eq!(clicked.selected, Some(4));
+    }
+
+    #[test]
+    fn windows_moves_by_words_with_control() {
+        let ctrl = Mods { logo: true, ..Mods::default() };
+        let (alt, none) = (Mods { alt: true, ..Mods::default() }, Mods::default());
+        assert_eq!(windows_text(Key::Left, ctrl), (Key::Left, alt));
+        assert_eq!(windows_text(Key::Backspace, Mods { ctrl: true, ..none }), (Key::Backspace, alt));
+        assert_eq!(windows_text(Key::Home, none), (Key::Left, ctrl));
+        assert_eq!(windows_text(Key::End, Mods { shift: true, ..ctrl }), (Key::End, Mods { shift: true, ..none }));
+        assert_eq!(windows_text(Key::Char('c'), ctrl), (Key::Char('c'), ctrl));
     }
 }

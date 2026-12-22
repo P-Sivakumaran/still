@@ -1,18 +1,18 @@
-//! Work that needs a Mac framework and is kept out of the app that holds your messages: a map
+//! Work that needs a part of the system and is kept out of the app that holds your messages: a map
 //! picture, a page of a PDF, and the window for signing in. still starts itself again with
 //! `--helper`, so the terminal, the window, and the panel all get the same.
 
+use crate::os::{self, Stop};
 use crate::whatsapp::Net;
 use anyhow::{bail, Context, Result};
 use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-const SANDBOX: &str = include_str!("reel.sb");
 /// A map in points. The picture has the screen's own pixels, so up to twice this.
 const MAP: (u32, u32) = (1200, 800);
 /// The largest page picture.
@@ -69,49 +69,40 @@ impl View {
     }
 }
 
-/// Opens a place in the Maps app. The address is made of two numbers and nothing a stranger wrote.
+/// Opens a place in the Maps app, or the browser. The address is made of two numbers and nothing a stranger wrote.
 pub fn open_maps((lat, lon): Spot) -> Result<()> {
-    let at = format!("{:.6},{:.6}", f64::from(lat) / 1e6, f64::from(lon) / 1e6);
-    if !Command::new("/usr/bin/open").arg(format!("maps://?ll={at}&q={at}")).status()?.success() {
-        bail!("Maps did not open");
-    }
-    Ok(())
-}
-
-/// One process, gone when this is dropped.
-struct Stop(Child);
-
-impl Drop for Stop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+    os::open_place(f64::from(lat) / 1e6, f64::from(lon) / 1e6)
 }
 
 fn me() -> Result<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        bail!("this needs macOS");
-    }
-    Ok(std::env::current_exe()?.canonicalize()?)
+    Ok(os::plain(std::env::current_exe()?.canonicalize()?))
 }
 
-/// A map from Apple, with a pin at each place. Apple learns which part of the world was looked at.
+/// A map with a pin at each place, from Apple, or from OpenStreetMap on Windows. Whoever makes it
+/// learns which part of the world was looked at.
 pub fn map(view: View, spots: &[Spot], pin: [u8; 3], edge: [u8; 3]) -> Result<RgbImage> {
     map_by(&me()?, view, spots, pin, edge)
 }
 
 pub fn map_by(exe: &Path, view: View, spots: &[Spot], pin: [u8; 3], edge: [u8; 3]) -> Result<RgbImage> {
-    let child = Command::new(exe).args(["--helper", "map"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let mut child = Stop(child);
+    let mut child = Stop(os::map_helper(exe)?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
     // On its input, because any program can read another's arguments.
-    let ask = json!({"lat": view.lat, "lon": view.lon, "span": view.span, "wide": view.span * view.stretch(), "spots": spots});
+    #[allow(unused_mut)]
+    let mut ask = json!({"lat": view.lat, "lon": view.lon, "span": view.span, "wide": view.span * view.stretch(), "spots": spots});
+    #[cfg(target_os = "windows")]
+    pc::lend(&mut ask);
     let mut input = child.0.stdin.take().context("helper input")?;
     writeln!(input, "{ask}")?;
     let mut output = BufReader::new(child.0.stdout.take().context("helper output")?.take(MOST_MAP));
     let mut line = String::new();
     output.read_line(&mut line)?;
-    let pins: Vec<(f64, f64)> = serde_json::from_str::<Value>(&line)
-        .ok()
+    #[allow(unused_mut)]
+    let mut said = serde_json::from_str::<Value>(&line).ok();
+    #[cfg(target_os = "windows")]
+    if let Some(said) = &mut said {
+        pc::keep(said);
+    }
+    let pins: Vec<(f64, f64)> = said
         .and_then(|pins| pins.as_array().map(|all| all.iter().filter_map(|at| Some((at[0].as_f64()?, at[1].as_f64()?))).collect()))
         .context("No map came. Check the network, then try again")?;
     let mut png = Vec::new();
@@ -148,23 +139,9 @@ pub fn page(pdf: &[u8], number: usize) -> Result<(RgbImage, usize)> {
 }
 
 pub fn page_by(exe: &Path, pdf: &[u8], number: usize) -> Result<(RgbImage, usize)> {
-    let path = crate::voice::private_file("still-page")?;
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(&path);
-    std::fs::remove_file(&path)?;
-    let mut file = file?;
-    file.write_all(pdf)?;
-    file.rewind()?;
-    let child = Command::new("/usr/bin/sandbox-exec")
-        .args(["-D", &format!("EXE={}", exe.display()), "-p", SANDBOX])
-        .arg(exe)
-        .args(["--helper", &format!("page{number}")])
-        .env_clear()
-        .current_dir("/")
-        .stdin(file)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut child = Stop(child);
+    let cage = os::Cage { name: "page", program: exe, partner: None, folder: None, online: false };
+    let mut child = os::caged(&cage, &["--helper".into(), format!("page{number}").into()])?;
+    let mut child = Stop(child.stdin(os::nameless("still-page", pdf)?).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
     let mut output = BufReader::new(child.0.stdout.take().context("helper output")?.take(MOST_PAGE));
     let mut line = String::new();
     output.read_line(&mut line)?;
@@ -183,7 +160,7 @@ const AGENT: &str = "STILL_SIGN_IN_AGENT";
 
 /// The open sign-in window. Dropping it closes the window.
 pub struct SignIn {
-    _child: Stop,
+    child: Stop,
     done: mpsc::Receiver<Option<Value>>,
 }
 
@@ -194,7 +171,7 @@ impl SignIn {
             bail!("a test opens no window");
         }
         // The helper ends when its input does, so it cannot outlive still.
-        let mut command = Command::new(me()?);
+        let mut command = os::quiet(me()?);
         command.args(["--helper", net.slug()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         command.env_remove(AGENT);
         if let Some(agent) = agent {
@@ -209,7 +186,7 @@ impl SignIn {
             let _ = BufReader::new(output.take(16 * 1024)).read_line(&mut line);
             say.send(crate::login::from_window(net, &line))
         });
-        Ok(Self { _child: child, done })
+        Ok(Self { child: child, done })
     }
 
     /// None while the window is open. Then the login, or nothing if the person closed it.
@@ -222,11 +199,24 @@ impl SignIn {
     }
 }
 
-/// What the other process does.
-#[cfg(not(target_os = "macos"))]
-pub fn serve(_: &str) -> Result<()> {
-    bail!("this needs macOS")
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        let _ = self.child.0.kill();
+        os::forget_sign_in();
+    }
 }
+
+/// What the other process does.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn serve(_: &str) -> Result<()> {
+    bail!("this needs macOS or Windows")
+}
+
+#[cfg(target_os = "windows")]
+#[path = "helper/windows.rs"]
+mod pc;
+#[cfg(target_os = "windows")]
+pub use pc::serve;
 
 #[cfg(target_os = "macos")]
 pub use mac::serve;

@@ -1,18 +1,14 @@
-//! The folder and the keys for real accounts. Keys live in the macOS Keychain.
+//! The folder and the keys for real accounts. Keys live in the macOS Keychain, or in the Windows
+//! Credential Manager.
 
+use crate::os;
 use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-const SECURITY: &str = "/usr/bin/security";
-const NOT_FOUND: i32 = 44;
 
 pub fn dir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    let dir = PathBuf::from(home).join("Library/Application Support/still");
+    let dir = os::data_dir()?;
     make_dir(&dir)?;
     Ok(dir)
 }
@@ -40,35 +36,21 @@ pub fn open_store() -> Result<Store> {
 
 /// 32 bytes as hex. A key is made only when there is no file yet that needs the old one.
 pub fn key(service: &str, may_create: bool) -> Result<String> {
-    if !cfg!(target_os = "macos") {
-        bail!("real accounts need the macOS Keychain");
-    }
-    let found = Command::new(SECURITY).args(["find-generic-password", "-a", "still", "-s", service, "-w"]).output()?;
-    if found.status.success() {
-        let key = String::from_utf8(found.stdout)?.trim().to_string();
+    if let Some(key) = os::saved_key(service)? {
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("the Keychain item {service} is not a still key");
+            bail!("the {} item {service} is not a still key", crate::word!(keys));
         }
         return Ok(key);
     }
-    if found.status.code() != Some(NOT_FOUND) {
-        bail!("the Keychain refused {service}; unlock it and try again");
-    }
     if !may_create {
-        bail!("the Keychain item {service} is gone, so its saved data cannot be opened");
+        bail!("the {} item {service} is gone, so its saved data cannot be opened", crate::word!(keys));
     }
     let mut bytes = [0u8; 32];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    os::random(&mut bytes)?;
     let key: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    // Through stdin, because arguments are visible to every process.
-    let mut child = Command::new(SECURITY).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    let mut stdin = child.stdin.take().context("security stdin")?;
-    writeln!(stdin, "add-generic-password -a still -s {service} -w {key}")?;
-    drop(stdin);
-    child.wait()?;
-    let check = Command::new(SECURITY).args(["find-generic-password", "-a", "still", "-s", service, "-w"]).output()?;
-    if String::from_utf8_lossy(&check.stdout).trim() != key {
-        bail!("the Keychain did not save {service}");
+    os::save_key(service, &key)?;
+    if os::saved_key(service)?.as_ref() != Some(&key) {
+        bail!("the {} did not save {service}", crate::word!(keys));
     }
     Ok(key)
 }

@@ -215,6 +215,38 @@ fn http_exchange(
     Ok(body.to_vec())
 }
 
+/// One https connection to one site, for several small files that need no login.
+#[cfg(target_os = "windows")]
+pub struct Site {
+    host: String,
+    agent: String,
+    stream: StreamOwned<ClientConnection, TcpStream>,
+}
+
+#[cfg(target_os = "windows")]
+impl Site {
+    const WAIT: Duration = Duration::from_secs(10);
+
+    pub fn open(host: &str, agent: &str) -> Result<Self> {
+        let tcp = connect(&HttpTarget { host: host.to_string(), port: 443, path: String::new(), tls: true }, Self::WAIT)?;
+        tcp.set_read_timeout(Some(Duration::from_millis(200)))?;
+        Ok(Self { host: host.to_string(), agent: agent.to_string(), stream: tls_client(tcp, host, None)? })
+    }
+
+    pub fn get(&mut self, path: &str, cap: usize) -> Result<Vec<u8>> {
+        write!(self.stream, "GET {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\n\r\n", self.host, self.agent)?;
+        self.stream.flush()?;
+        let raw = read_response(&mut self.stream, Self::WAIT, cap)?;
+        let sep = raw.windows(4).position(|window| window == b"\r\n\r\n").context("no header end")?;
+        let head = String::from_utf8_lossy(&raw[..sep]);
+        if head.split_whitespace().nth(1) != Some("200") {
+            bail!("{} said {}", self.host, head.lines().next().unwrap_or(""));
+        }
+        let body = &raw[sep + 4..];
+        if is_chunked(&head) { dechunk(body).context("cut short") } else { Ok(body.to_vec()) }
+    }
+}
+
 /// Each resolved address gets `wait`, instead of the system's minute or more.
 fn connect(target: &HttpTarget, wait: Duration) -> Result<TcpStream> {
     let wait = wait.max(Duration::from_millis(20));

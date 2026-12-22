@@ -1,6 +1,6 @@
 //! Web links in messages: finding them, and opening them in the browser.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 /// Each web link in `text`, in order, once. A bare `www.` gets `https://` in front.
 pub fn find(text: &str) -> Vec<String> {
@@ -52,10 +52,7 @@ pub fn open(link: &str) -> Result<()> {
     if cfg!(test) {
         return Ok(());
     }
-    if !std::process::Command::new("/usr/bin/open").arg("--").arg(link).status()?.success() {
-        bail!("the browser did not open");
-    }
-    Ok(())
+    crate::os::open(link).context("the browser did not open")
 }
 
 /// Which link a piece of a line belongs to. A long link is wrapped over lines, so a piece

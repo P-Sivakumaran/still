@@ -20,7 +20,7 @@ pub(super) fn is_pdf(item: &Item) -> bool {
 }
 
 impl App {
-    /// Only a click or a key gets here, because a map asks Apple.
+    /// Only a click or a key gets here, because a map asks whoever makes it.
     pub(super) fn open_map(&mut self, id: &str) -> bool {
         let Some(item) = self.items.iter().find(|item| item.event_id == id) else { return false };
         let (Some(view), spots) = (View::around(&item.places), item.places.clone()) else { return false };
@@ -139,7 +139,7 @@ impl App {
                 self.status = "demo places are not real".to_string();
             }
             (Some(Wide::Map { spots, .. }), Key::Char('o')) => {
-                self.status = helper::open_maps(spots[0]).map_or_else(|err| err.to_string(), |()| "opened in Maps".to_string());
+                self.status = helper::open_maps(spots[0]).map_or_else(|err| err.to_string(), |()| concat!("opened in ", word!(maps)).to_string());
             }
             // There is no file to save.
             (Some(Wide::Map { .. }), Key::Char('s')) => {}
@@ -168,7 +168,7 @@ impl App {
     /// The words on the bottom line of a map or PDF, each with its key. Empty for a photo.
     pub(super) fn wide_choices(&self) -> Vec<(&'static str, Key)> {
         match &self.wide {
-            Some(Wide::Map { .. }) => vec![(" - ", Key::Char('-')), (" + ", Key::Char('+')), (" o Maps ", Key::Char('o')), (" esc ", Key::Esc)],
+            Some(Wide::Map { .. }) => vec![(" - ", Key::Char('-')), (" + ", Key::Char('+')), (concat!(" o ", word!(maps), " "), Key::Char('o')), (" esc ", Key::Esc)],
             Some(Wide::Pages { .. }) => vec![(" < ", Key::Left), (" > ", Key::Right), (" s save ", Key::Char('s')), (" esc ", Key::Esc)],
             None => Vec::new(),
         }

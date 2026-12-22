@@ -14,31 +14,35 @@ use still_chat::preview;
 use still_chat::protocol::{detect_terminal, image_protocol};
 use still_chat::store::Store;
 use still_chat::theme::THEMES;
-use still_chat::{brand, demo, glyphs, private, render, shelf, thumbs, ui, whatsapp, window};
+use still_chat::{brand, demo, glyphs, os, private, render, shelf, thumbs, ui, whatsapp, window, word};
 use still_chat::Item;
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(err) => {
             eprintln!("still: {err:#}");
             if in_app() {
-                // Finder shows no terminal. The text is an argument, so it cannot become script.
-                let script = ["-e", "on run argv", "-e", "display alert \"still\" message (item 1 of argv)", "-e", "end run"];
-                let _ = std::process::Command::new("/usr/bin/osascript").args(script).arg(format!("{err:#}")).status();
+                os::alert(&format!("{err:#}"));
             }
             ExitCode::from(1)
         }
     }
 }
 
-/// Whether this was started as Still.app rather than from a terminal.
+/// Whether this was started as an app rather than from a terminal.
 fn in_app() -> bool {
-    !io::stdout().is_terminal() && env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
+    !io::stdout().is_terminal() && os::in_app()
 }
 
 fn run() -> Result<ExitCode> {
-    // still started itself for this, see helper.rs.
+    // still started itself for these, see os/windows/jail.rs and helper.rs.
+    #[cfg(target_os = "windows")]
+    if env::args_os().nth(1).is_some_and(|flag| flag == "--jail") {
+        // Only this copy is left to see it, and the one that reads has its own words for a bridge that stopped.
+        let code = os::jail::serve(&env::args_os().skip(2).collect::<Vec<_>>())?;
+        std::process::exit(code as i32);
+    }
     if let [_, flag, what] = &env::args().collect::<Vec<_>>()[..]
         && flag == "--helper"
     {
@@ -51,6 +55,7 @@ fn run() -> Result<ExitCode> {
             brand::app_icon_at(*side).save(dir.join("still.iconset").join(name))?;
         }
         brand::app_icon().save(dir.join("icon.png"))?;
+        fs::write(dir.join("still.ico"), brand::ico()?)?;
         brand::sheet().save(dir.join("brand.png"))?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -59,13 +64,13 @@ fn run() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args.update {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             still_chat::app_window::start_update()?;
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(not(target_os = "macos"))]
-        bail!("update is for the Mac app");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        bail!("update is for the Mac and Windows apps");
     }
     if let Some(path) = &args.emit_sample_gif {
         let bytes = preview::sample_gif()?;
@@ -448,6 +453,7 @@ impl Args {
                 "--instagram" => account = Some((whatsapp::Net::Instagram, need_text(&mut tokens, "--instagram")?)),
                 "--messenger" => account = Some((whatsapp::Net::Messenger, need_text(&mut tokens, "--messenger")?)),
                 "--signal" => account = Some((whatsapp::Net::Signal, need_text(&mut tokens, "--signal")?)),
+                "--simplex" => account = Some((whatsapp::Net::SimpleX, need_text(&mut tokens, "--simplex")?)),
                 "--chats" => chats = true,
                 "--demo" => demo = true,
                 "update" | "--update" => update = true,
@@ -536,22 +542,24 @@ fn session_db() -> PathBuf {
 }
 
 fn help() -> &'static str {
-    "still\n\
+    concat!(
+        "still\n\
      \n\
      still             your chats, live and read-only\n\
      still --window    the same app in a pixel window\n\
-     still --shelf     the same app in the menu bar; a click drops the panel\n\
+     still --shelf     the same app in the ", word!(tray), "; a click shows the panel\n\
      still --theme paper   amber, phosphor, pocket, paper, dos, or teletext; t switches\n\
      still --demo      made-up chats, no account; --picture FILE.png saves one frame\n\
-     still update      rebuild this checkout, replace ~/Applications/Still.app, and reopen it\n\
+     still update      get the newest version, put it in place, and reopen it\n\
      \n\
      still --fixture room.json --dump --terminal ghostty\n\
      still --fixture room.json --db still.db\n\
      \n\
-     --whatsapp link|sync|unlink   WhatsApp, saved encrypted on this Mac\n\
+     --whatsapp link|sync|unlink   WhatsApp, saved encrypted on this ", word!(computer), "\n\
      --instagram link|sync|unlink  Instagram, the same way\n\
      --messenger link|sync|unlink  Messenger, the same way\n\
      --signal link|sync|unlink     Signal, a linked device. Older messages stay on your phone\n\
+     --simplex link|sync|unlink    SimpleX, a profile of its own. link shows an invitation\n\
      --chats          list saved chats\n\
      --chat NAME      open one saved chat; add --window or --shelf for pixels\n\
      --fixture FILE   JSON array of events, or a /sync payload\n\
@@ -565,9 +573,9 @@ fn help() -> &'static str {
      --window         open the pixel window; q or esc closes it. A fixture no longer opens a live window\n\
      --window-frame N paint GIF frame N without opening a window\n\
      --window-ppm FILE  write that frame as a PPM next to --window-frame\n\
-     --panel-frame N  paint the menu-bar panel for GIF frame N\n\
+     --panel-frame N  paint the panel for GIF frame N\n\
      --panel-ppm FILE write that panel as a PPM next to --panel-frame\n\
-     --shelf          menu bar on macOS, notification area on Windows\n\
+     --shelf          an icon in the ", word!(tray), "\n\
      --gif FILE       decoded frames for the first GIF; the terminal stays on frame 0\n\
      --photo FILE     a downloaded thumbnail (PNG, JPEG, or GIF) for the first photo's still\n\
      --homeserver URL --token TOK   fetch photo thumbnails; https, or http on this machine\n\
@@ -584,4 +592,5 @@ fn help() -> &'static str {
      Arrows or j/k move one row. Page Up and Page Down move a page.\n\
      Home and End jump. The wheel and a drag scroll one row. A click selects.\n\
      Esc closes the panel. q quits."
+    )
 }

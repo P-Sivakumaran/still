@@ -82,6 +82,22 @@ pub const ICONSET: &[(&str, u32)] = &[
     ("icon_512x512@2x.png", 1024),
 ];
 
+/// The same icon for Windows, with every size it asks for in one file.
+pub fn ico() -> image::ImageResult<Vec<u8>> {
+    let sizes = [16u32, 32, 48, 64, 256];
+    let (mut head, mut pictures) = ([0u16, 1, sizes.len() as u16].map(u16::to_le_bytes).concat(), Vec::new());
+    for side in sizes {
+        let mut png = std::io::Cursor::new(Vec::new());
+        app_icon_at(side).write_to(&mut png, image::ImageFormat::Png)?;
+        // 256 does not fit in a byte, and is written as 0.
+        head.extend([side as u8, side as u8, 0, 0, 1, 0, 32, 0]);
+        head.extend((png.get_ref().len() as u32).to_le_bytes());
+        head.extend((6 + 16 * sizes.len() as u32 + pictures.len() as u32).to_le_bytes());
+        pictures.extend(png.into_inner());
+    }
+    Ok([head, pictures].concat())
+}
+
 /// The Dock icon. A full square of ink: macOS rounds it, and a frame drawn inside that square is shown again inside the Dock's own.
 pub fn app_icon() -> RgbaImage {
     app_icon_at(1024)
