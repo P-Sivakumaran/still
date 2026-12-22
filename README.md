@@ -3,6 +3,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-f0c448?style=flat-square&labelColor=100e0a" alt="License: AGPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-f0c448?style=flat-square&labelColor=100e0a" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/Windows-11-f0c448?style=flat-square&labelColor=100e0a" alt="Windows 11">
   <img src="https://img.shields.io/badge/built_with-Rust_%26_Go-f0c448?style=flat-square&labelColor=100e0a" alt="Built with Rust and Go">
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-read-f0c448?style=flat-square&labelColor=100e0a" alt="Documentation"></a>
 </p>
@@ -17,7 +18,7 @@
   <a href="https://liberapay.com/YOUR_LIBERAPAY_NAME"><img src="https://img.shields.io/badge/Liberapay-support-f0c448?style=flat-square&logo=liberapay&labelColor=100e0a" alt="Liberapay"></a>
 -->
 
-still puts WhatsApp, Instagram, Messenger, Signal, and SimpleX in one Mac app, drawn in pixels. Use it from the menu bar, a window, or a terminal.
+still puts WhatsApp, Instagram, Messenger, Signal, and SimpleX in one app for Mac and Windows, drawn in pixels. Use it from the menu bar or tray, a window, or a terminal.
 
 ![One window in six themes](docs/images/themes.png)
 
@@ -35,15 +36,15 @@ still puts WhatsApp, Instagram, Messenger, Signal, and SimpleX in one Mac app, d
 - An address book of everyone you talk to on WhatsApp, Instagram, Messenger, Signal, and SimpleX. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
-- Pin, mute, and archive, which stay on your Mac. Drafts last until you quit.
-- Messages stored encrypted, with the key in your Keychain.
+- Pin, mute, and archive, which stay on your computer. Drafts last until you quit.
+- Messages stored encrypted, with the key in the Keychain or in Windows' Credential Manager.
 - An eye button that covers every message until you point at it.
 
 It doesn't do calls, stories, or typing indicators.
 
 ## Try it
 
-You need macOS 13 or later, [Rust](https://rustup.rs), and [Go](https://go.dev/dl/). Video and voice also need `ffmpeg`.
+You need [Rust](https://rustup.rs), on macOS 13 or later or on Windows 11. On Windows, run this in Git Bash, and install [Strawberry Perl](https://strawberryperl.com) first.
 
 ```sh
 git clone https://github.com/P-Sivakumaran/still.git
@@ -55,13 +56,19 @@ That opens made-up chats and connects to nothing.
 
 ## Install
 
+**On a Mac,** in the folder you cloned:
+
 ```sh
 scripts/update-app.sh
 ```
 
-This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. Press `w` to link an account. WhatsApp and Signal show a code to scan. Instagram and Messenger open their own sign-in page in a window. SimpleX shows an invitation for one person. To update, pull and run it again.
+This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. It needs more than the demo does: [Go](https://go.dev/dl/), Homebrew, `openssl@3`, and about 8 GB of free space. There is no ready-made download for the Mac yet. The app is signed only for the Mac that built it.
 
-Installing needs more than the demo does: Homebrew, `openssl@3`, and about 8 GB of free space. There are no ready-made downloads yet. The app is signed only for the Mac that built it. [Getting started](docs/getting-started.md) has every step, including how to remove still.
+**On Windows,** download `still-windows-x64.zip` from the [newest release](https://github.com/P-Sivakumaran/still/releases/latest), extract it, right-click `install.ps1`, and choose Run with PowerShell. still opens in the tray, next to the clock. It needs no administrator. It isn't signed yet, so Windows warns first.
+
+On both, video and voice also need `ffmpeg`.
+
+Press `w` to link an account. WhatsApp and Signal show a code to scan. Instagram and Messenger open their own sign-in page in a window. SimpleX shows an invitation for one person. "update still" in settings gets a newer version. [Getting started](docs/getting-started.md) has every step, including how to remove still.
 
 ## Keys
 
@@ -88,7 +95,7 @@ Everything can be clicked. These are the keys worth knowing:
 | Page | Read it to |
 |---|---|
 | [Getting started](docs/getting-started.md) | install, link an account, update, and remove still |
-| [Using still](docs/using-still.md) | learn the menu bar, the window, the terminal, keys, and settings |
+| [Using still](docs/using-still.md) | learn the menu bar or tray, the window, the terminal, keys, and settings |
 | [Troubleshooting](docs/troubleshooting.md) | fix common problems |
 | [How still works](docs/architecture.md) | understand the app, the bridges, and where data lives |
 

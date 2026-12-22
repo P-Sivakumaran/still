@@ -8,8 +8,10 @@ A speech bubble that is also a picture frame, around one pixel of light. The sam
 
 - Draw it only from `client/src/brand.rs`. It is pixels: scale by whole numbers, never smooth, tilt, or outline it.
 - Keep two of its pixels clear on every side. The Dock icon is the exception, with one.
-- The menu bar uses the mark in one color.
+- The menu bar uses the mark in one color. The Windows tray uses its light, and puts a red dot in the corner when something is unread.
 - The Dock icon is one full square of the amber ink, with the mark centered. macOS rounds that square. A second frame drawn inside it shows up as a tile inside the Dock's own tile.
+
+- Windows uses that same square as it is, from `client/icon/still.ico`. `still --brand FOLDER` draws it again.
 
 ![The Dock icon, before macOS rounds the square](images/icon.png)
 
@@ -24,7 +26,7 @@ Everyday signs people already know, 16 by 16 pixels, drawn only from `client/src
 
 ## Name
 
-Always lowercase in text: still. The Mac app file is `Still.app`, because Finder sorts and shows apps that way.
+Always lowercase in text: still. The Mac app file is `Still.app`, because Finder sorts and shows apps that way. On Windows, people see "still", and its files are lowercase.
 
 ## Color and type
 
