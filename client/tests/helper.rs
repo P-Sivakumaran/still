@@ -39,3 +39,22 @@ fn a_pdf_page_is_drawn_inside_the_sandbox() {
     assert!(helper::page_by(exe, &pdf(), 3).is_err());
     assert!(helper::page_by(exe, b"%PDF-nonsense", 1).is_err());
 }
+
+/// Apple's maps need no test of ours. This one asks OpenStreetMap, so it runs only when it is named.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "asks OpenStreetMap"]
+fn a_map_comes_through_the_sandbox() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_still"));
+    let spots = [helper::spot(-35.3081, 149.1244).unwrap(), helper::spot(-35.2938, 149.1392).unwrap()];
+    let view = helper::View::around(&spots).unwrap();
+    let map = helper::map_by(exe, view, &spots, [255, 200, 80], [16, 14, 10]).unwrap();
+    assert!(map.width() > 700 && map.height() > 450, "{:?}", map.dimensions());
+    let again = std::time::Instant::now();
+    let same = helper::map_by(exe, view, &spots, [255, 200, 80], [16, 14, 10]).unwrap();
+    assert_eq!(map, same);
+    println!("the second time took {:?}", again.elapsed());
+    if let Ok(folder) = std::env::var("STILL_PICTURES") {
+        map.save(format!("{folder}/map.png")).unwrap();
+    }
+}

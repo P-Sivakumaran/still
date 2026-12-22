@@ -42,9 +42,18 @@ jobs:
             ~/.cargo/registry
             client/target/debug
           key: try-client-${{ github.run_id }}
-      - name: look
+      - name: ffmpeg
+        run: choco install -y --no-progress ffmpeg | tail -8; ls /c/ProgramData/chocolatey/bin | grep -i ff; find /c/ProgramData/chocolatey/lib/ffmpeg* -name 'ff*.exe'
+      - name: tests
+        working-directory: client
+        run: |
+          export PATH="/c/Strawberry/perl/bin:$PATH" STILL_PICTURES="$(cygpath -m "$PWD/..")"
+          cargo test --lib -- --skip simplex_chat_listens a_video a_voice os:: helper:: files:: 2>&1 | tail -40
+          cargo test --test helper -- --include-ignored --nocapture 2>&1 | tail -40
+      - name: sign in
+        if: always()
         shell: pwsh
-        run: try/gui.ps1 client/target/debug
+        run: try/gui.ps1 client/target/debug sign
       - name: pictures
         if: always()
         run: for f in *.png; do echo "IMG $f"; base64 -w 1000 "$f" | sed "s/^/IMG:$f:/"; done

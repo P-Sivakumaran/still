@@ -1,4 +1,4 @@
-param([string]$exe)
+param([string]$exe, [string]$part = 'main')
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -40,6 +40,20 @@ function Shot($name) {
 }
 function Keys($k) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 300 }
 (Get-CimInstance Win32_OperatingSystem).Caption
+if ($part -eq 'sign') {
+  foreach ($net in 'instagram', 'messenger') {
+    $i = New-Object Diagnostics.ProcessStartInfo (Resolve-Path "$exe\still-app.exe"), "--helper $net"
+    $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($i)
+    for ($n = 0; $n -lt 15; $n++) { Start-Sleep 2; $w = Windows-Of $p.Id | Where-Object Class -eq 'still-sign-in'; if ($w.Title -match 'at \S') { break } }
+    $w | Format-Table -AutoSize | Out-String -Width 200
+    if ($p.HasExited) { Write-Output "exited $($p.ExitCode)" }
+    Get-ChildItem "$env:LOCALAPPDATA\still" -ErrorAction SilentlyContinue | Out-String
+    $p.StandardInput.Close(); Start-Sleep 3
+    Write-Output "gone: $($p.HasExited), said: '$($p.StandardOutput.ReadToEnd())'"
+  }
+  exit 0
+}
 $app = Start-Process "$exe\still-app.exe" -ArgumentList '--demo', '--window' -PassThru
 Start-Sleep 4
 Windows-Of $app.Id | Where-Object Shown | Format-Table -AutoSize | Out-String -Width 200
