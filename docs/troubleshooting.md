@@ -11,6 +11,8 @@ Messages at the bottom of the screen say what happened and what to press. This p
 | "WhatsApp unlinked this device" | still was removed from Linked devices on your phone, or WhatsApp dropped it. | Link again with `w`. Saved messages stay on your Mac. |
 | "Signal unlinked this device" | still was removed from Linked devices in Signal, or Signal dropped it. | Link again with `w`. Saved messages stay on this Mac. |
 | "the code was not scanned in time" | The Signal code expired before it was scanned. | Link again. On the phone: Settings, Linked devices, Link a new device. |
+| "SimpleX was linked before still encrypted its files" | An older build of still kept SimpleX's files without encryption. This one won't open them. | Unlink SimpleX in settings, which deletes them, then link it again. The people you talk to there need a new invitation. |
+| "simplex-chat was built without still's changes" | The SimpleX program next to still doesn't ask for a password. | Run `scripts/update-app.sh` in the folder you cloned. |
 | "WhatsApp temporarily banned this account" | WhatsApp has limited your account. | Stop using still with that account. See the warning in the [README](../README.md). |
 | "WhatsApp needs a newer bridge" | WhatsApp changed something still depends on. | Pull the latest still and update. If that doesn't fix it, [open an issue](https://github.com/P-Sivakumaran/still/issues). |
 | Facebook locks your account, or asks you to confirm it's you | Facebook flagged the login as unusual. still can't undo this. | Unlock the account in your usual browser or the Facebook app first, and approve any login alert there. Turn on two-factor authentication, which upstream recommends to lower the risk. Then link once with `w`. If it fails, note the message rather than trying again and again: each try is a brand-new login. |
@@ -54,7 +56,6 @@ The new app is installed, but the old one didn't close. Quit still and open it a
 - Calls, stories, and typing indicators.
 - Answering polls and events. You answer those on your phone.
 - Sending anything but text and photos on Instagram, or anything but text on Signal and SimpleX.
-- Removing Signal and SimpleX messages that disappear, or that the sender deletes. Delete the chat in still instead.
 - Ready-made downloads. You build still on your own Mac.
 
 ## Still stuck

@@ -70,15 +70,14 @@ Telegram linked, synced, and showed media, then was taken out. The bridge, the n
 - [ ] Receiving and sending text, replies, reactions, edits, deletes.
 - [ ] Attachments in and out.
 - [ ] Confirm signalmeow doesn't send read receipts on its own, and that the build check bans them.
-- [ ] Disappearing timers and deletes are followed. Until then, `SECURITY.md` says they aren't.
+- [x] Disappearing timers and deletes by the sender are followed. A group admin's delete is not.
 - [ ] Definition of done.
 
 ### M8: SimpleX, linking and text. Branch `feat/simplex`
 - [x] Build `simplex-chat` from source. still does not download a prebuilt binary.
 - [x] `bridges/simplex` starts only that program and talks to its local WebSocket. The sandbox allows that one program and localhost, and nothing else.
 - [x] Linking creates a profile and a one-time invitation. Text in and out. Port 443 is open so the invitation can be created.
-- [ ] `simplex-chat` gets a database key from the Keychain. Until then its files are not encrypted, and `SECURITY.md` says so.
-- [ ] Its local port can't be used by other programs, or `SECURITY.md` keeps saying it can.
+- [x] `simplex-chat` gets a random database key, kept in `session.db`, and its port asks for a password. Both need `scripts/simplex-chat.patch`. When the pinned commit moves, check that the patch still applies.
 - [ ] Definition of done for linking and text.
 
 ## Order

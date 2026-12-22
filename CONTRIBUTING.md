@@ -28,7 +28,7 @@ scripts/verify-signal-build.sh
 scripts/verify-simplex-build.sh
 ```
 
-The last five fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on. For SimpleX, the check reads still's source, not SimpleX's program. Nothing runs these for you, so run them before you open a pull request.
+The last five fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on. For SimpleX, the check reads still's source, not SimpleX's program. GitHub runs all of this on every push, in `.github/workflows/test.yml`.
 
 To save pictures of the screens, set `STILL_PICTURES` to an existing folder and run the Rust tests.
 

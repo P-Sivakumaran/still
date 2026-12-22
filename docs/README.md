@@ -13,4 +13,4 @@ still is a chat app for WhatsApp, Instagram, Messenger, Signal, and SimpleX, dra
 | [Brand](BRAND.md) | use the name, the mark, the colors, and the voice |
 
 > [!WARNING]
-> still is unofficial. WhatsApp, Instagram, Messenger, and Signal don't allow third-party apps, and they can lock or ban an account that uses one. SimpleX has no account to ban, but [its messages are not stored encrypted](../SECURITY.md#simplex). Don't link an account you can't afford to lose.
+> still is unofficial. WhatsApp, Instagram, Messenger, and Signal don't allow third-party apps, and they can lock or ban an account that uses one. SimpleX has no account to ban. Don't link an account you can't afford to lose.

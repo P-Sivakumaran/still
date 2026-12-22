@@ -22,7 +22,7 @@ still puts WhatsApp, Instagram, Messenger, Signal, and SimpleX in one Mac app, d
 ![One window in six themes](docs/images/themes.png)
 
 > [!WARNING]
-> still is unofficial. WhatsApp, Instagram, Messenger, and Signal don't allow third-party apps, and they can lock or ban an account that uses one. SimpleX has no account to ban, but [its messages are not stored encrypted](SECURITY.md#simplex). Don't link an account you can't afford to lose.
+> still is unofficial. WhatsApp, Instagram, Messenger, and Signal don't allow third-party apps, and they can lock or ban an account that uses one. SimpleX has no account to ban. Don't link an account you can't afford to lose.
 
 ## What it does
 
@@ -36,7 +36,7 @@ still puts WhatsApp, Instagram, Messenger, Signal, and SimpleX in one Mac app, d
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
 - Pin, mute, and archive, which stay on your Mac. Drafts last until you quit.
-- Messages stored encrypted, with the key in your Keychain. SimpleX's own program also keeps a copy that isn't.
+- Messages stored encrypted, with the key in your Keychain.
 - An eye button that covers every message until you point at it.
 
 It doesn't do calls, stories, or typing indicators.
