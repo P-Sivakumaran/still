@@ -26,11 +26,11 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::JobObjects::{
-    CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
     CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
@@ -130,7 +130,7 @@ impl Inside {
             CapabilityCount: u32::from(cage.online),
             Reserved: 0,
         };
-        let job = job(if cage.partner.is_some() { 2 } else { 1 })?;
+        let job = job(Some(if cage.partner.is_some() { 2 } else { 1 }))?;
         let mut handles: Vec<HANDLE> = Vec::new();
         for handle in stdio {
             if !handles.contains(&handle) {
@@ -192,11 +192,14 @@ impl Inside {
     }
 }
 
-/// The largest number of programs in it, and all of them end with still.
-fn job(most: u32) -> Result<Handle> {
+/// A group of programs that all end when the group is closed, with a largest number of them, if there is one.
+fn job(most: Option<u32>) -> Result<Handle> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    limits.BasicLimitInformation.ActiveProcessLimit = most;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    if let Some(most) = most {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = most;
+    }
     // SAFETY: `limits` is what this kind of information is made of.
     unsafe {
         let job = Handle(CreateJobObjectW(None, PCWSTR::null())?);
@@ -211,6 +214,16 @@ pub fn remove_all() {
         // SAFETY: the name outlives the call. One that was never made is no loss.
         let _ = unsafe { DeleteAppContainerProfile(&HSTRING::from(format!("still.{name}"))) };
     }
+}
+
+/// Makes every program this one starts from now on end with it, however it ends. The sign-in
+/// window's browser is several of them.
+pub fn take_children_along() -> Result<()> {
+    let job = job(None)?;
+    // SAFETY: both handles are open. This process keeps the job's until Windows closes it at the end.
+    unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess())? };
+    std::mem::forget(job);
+    Ok(())
 }
 
 /// Memory Windows made with `LocalAlloc`.

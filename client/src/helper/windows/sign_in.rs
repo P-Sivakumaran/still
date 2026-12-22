@@ -34,6 +34,7 @@ pub fn open(net: Net) -> Result<()> {
         Net::Instagram => ("instagram.com", "https://www.instagram.com/accounts/login/"),
         Net::WhatsApp | Net::Signal | Net::SimpleX => bail!("this network does not sign in in a browser"),
     };
+    crate::os::jail::take_children_along()?;
     // SAFETY: the window and the browser are used on this thread only, and every text outlives its call.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
