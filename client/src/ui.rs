@@ -298,7 +298,7 @@ pub fn run_app(mut app: App) -> Result<()> {
                     let Some(named) = named_key(key.code) else { continue };
                     if cfg!(target_os = "windows") && !mods.ctrl && !mods.alt && matches!(named, input::Key::Char(_) | input::Key::Space | input::Key::Enter | input::Key::Tab) {
                         typed.push((named, mods));
-                    } else if letters(app, &mut typed)? || app.key(named, mods)? {
+                    } else if letters(&mut app, &mut typed)? || app.key(named, mods)? {
                         return Ok(());
                     }
                 }
@@ -319,7 +319,7 @@ pub fn run_app(mut app: App) -> Result<()> {
                 _ => {}
             }
         }
-        if letters(app, &mut typed)? {
+        if letters(&mut app, &mut typed)? {
             return Ok(());
         }
     }
