@@ -9,4 +9,4 @@
 - [ ] `scripts/verify-*-build.sh` passes for each bridge I changed
 - [ ] Tested with `--demo` or a fake bridge, not a real account
 - [ ] If this changes what is stored or sent, `SECURITY.md` says so
-- [ ] Screen text is short, plain, and lowercase (see `docs/BRAND.md`)
+- [ ] Screen text is short and plain, and follows the case rule (see `docs/BRAND.md`)

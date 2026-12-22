@@ -57,7 +57,7 @@ Links open in your browser when you click them. still never fetches a link to sh
 
 ## The address book
 
-Click **people** at the top of the chat list, or press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with on WhatsApp, Instagram, Messenger, and Signal. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own. Signal pictures are not loaded yet.
+Click **people** at the top of the chat list, or press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with on WhatsApp, Instagram, Messenger, Signal, and SimpleX. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own. Signal and SimpleX pictures are not loaded yet.
 
 | Key | What it does |
 |---|---|
@@ -85,7 +85,7 @@ Open them with `,`. Left and right change a value.
 | look | theme, chat list spacing, fold the chat list, photos in color or retro, media in chats |
 | privacy | hide words until you point at them, keep who has seen your messages, tell WhatsApp you read |
 | messages | type right away, a nudge from the Dock icon when a message comes |
-| accounts | link or unlink WhatsApp, Instagram, Messenger, and Signal |
+| accounts | link or unlink WhatsApp, Instagram, Messenger, Signal, and SimpleX |
 
 The menu-bar app adds text size, panel size, the unread count in the menu bar and Dock, keep on top, where the panel opens, reset position, and "update still", which rebuilds and restarts the app.
 

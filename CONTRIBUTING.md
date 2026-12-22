@@ -20,13 +20,15 @@ Never paste real messages, phone numbers, cookies, or your `messages.db` into an
 
 ```sh
 cargo test --manifest-path client/Cargo.toml
-for net in whatsapp instagram messenger; do (cd bridges/$net && go test ./...); done
+for net in whatsapp instagram messenger simplex; do (cd bridges/$net && go test ./...); done
 scripts/verify-bridge-build.sh
 scripts/verify-instagram-build.sh
 scripts/verify-messenger-build.sh
+scripts/verify-signal-build.sh
+scripts/verify-simplex-build.sh
 ```
 
-The last three build the bridges and fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on.
+The last five fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on. For SimpleX, the check reads still's source, not SimpleX's program. Nothing runs these for you, so run them before you open a pull request.
 
 To save pictures of the screens, set `STILL_PICTURES` to an existing folder and run the Rust tests.
 

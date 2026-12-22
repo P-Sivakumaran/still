@@ -17,26 +17,26 @@
   <a href="https://liberapay.com/YOUR_LIBERAPAY_NAME"><img src="https://img.shields.io/badge/Liberapay-support-f0c448?style=flat-square&logo=liberapay&labelColor=100e0a" alt="Liberapay"></a>
 -->
 
-WhatsApp, Instagram, Messenger, and Signal, drawn in pixels. It runs in the Mac menu bar, window, or terminal.
+still puts WhatsApp, Instagram, Messenger, Signal, and SimpleX in one Mac app, drawn in pixels. Use it from the menu bar, a window, or a terminal.
 
 ![One window in six themes](docs/images/themes.png)
 
 > [!WARNING]
-> still is unofficial. WhatsApp, Instagram, Messenger, and Signal don't allow third-party apps, and they can lock or ban an account that uses one. Don't link an account you can't afford to lose.
+> still is unofficial. WhatsApp, Instagram, Messenger, and Signal don't allow third-party apps, and they can lock or ban an account that uses one. SimpleX has no account to ban, but [its messages are not stored encrypted](SECURITY.md#simplex). Don't link an account you can't afford to lose.
 
 ## What it does
 
-- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. Signal takes text. Messages that arrive while still is open are saved; older Signal history stays on your phone.
+- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. Signal and SimpleX take text only, and show what arrives while still is open. Older Signal history stays on your phone.
 - Photos, GIFs, stickers, and video inside the chat, in full color or in the theme's palette. You choose what loads by itself. Click one to fill the screen. A video plays first, and a second click enlarges it.
 - Maps for shared places, and PDFs you can page through.
 - Posts and reels people share, with their picture. Instagram reels play when you click them.
 - Polls, events, contacts, and invites as text. You answer those on your phone.
 - Links you can click to open in your browser, or copy on their own.
-- An address book of everyone you talk to on WhatsApp, Instagram, Messenger, and Signal. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
+- An address book of everyone you talk to on WhatsApp, Instagram, Messenger, Signal, and SimpleX. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
-- Pin, mute, archive, and drafts, which stay on your Mac.
-- Messages stored encrypted, with the key in your Keychain.
+- Pin, mute, and archive, which stay on your Mac. Drafts last until you quit.
+- Messages stored encrypted, with the key in your Keychain. SimpleX's own program also keeps a copy that isn't.
 - An eye button that covers every message until you point at it.
 
 It doesn't do calls, stories, or typing indicators.
@@ -59,9 +59,9 @@ That opens made-up chats and connects to nothing.
 scripts/update-app.sh
 ```
 
-This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. Press `w` to link an account. WhatsApp and Signal show a code to scan. Instagram and Messenger open their own sign-in page in a window. To update, pull and run it again.
+This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. Press `w` to link an account. WhatsApp and Signal show a code to scan. Instagram and Messenger open their own sign-in page in a window. SimpleX shows an invitation for one person. To update, pull and run it again.
 
-There are no ready-made downloads yet. The app is signed only for the Mac that built it. [Getting started](docs/getting-started.md) has every step, including how to remove still.
+Installing needs more than the demo does: Homebrew, `openssl@3`, and about 8 GB of free space. There are no ready-made downloads yet. The app is signed only for the Mac that built it. [Getting started](docs/getting-started.md) has every step, including how to remove still.
 
 ## Keys
 
@@ -102,7 +102,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). The name and the pixel art have a short 
 
 ## Support
 
-still is free and has no ads, accounts, or tracking. If it's useful to you, a star on GitHub helps other people find it. Bug reports with clear steps help most of all.
+still is free. It has no ads and no tracking, and there is no still account to make. If it's useful to you, a star on GitHub helps other people find it. Bug reports with clear steps help most of all.
 
 <!-- Support links. Uncomment one when it exists, and the matching line in .github/FUNDING.yml.
 - [Buy Me a Coffee](https://buymeacoffee.com/YOUR_BUYMEACOFFEE_NAME)
@@ -115,4 +115,4 @@ still is free and has no ads, accounts, or tracking. If it's useful to you, a st
 
 [AGPL-3.0-or-later](LICENSE).
 
-still is built on [whatsmeow](https://github.com/tulir/whatsmeow), [mautrix-meta](https://github.com/mautrix/meta), [mautrix-signal](https://github.com/mautrix/signal), [libsignal](https://github.com/signalapp/libsignal), [Ratatui](https://ratatui.rs), [SQLCipher](https://www.zetetic.net/sqlcipher/), and [GNU Unifont](https://unifoundry.com/unifont/). It isn't affiliated with Meta, WhatsApp, Instagram, Messenger, or Signal.
+still is built on [whatsmeow](https://github.com/tulir/whatsmeow), [mautrix-meta](https://github.com/mautrix/meta), [mautrix-signal](https://github.com/mautrix/signal), [libsignal](https://github.com/signalapp/libsignal), [simplex-chat](https://github.com/simplex-chat/simplex-chat), [Ratatui](https://ratatui.rs), [SQLCipher](https://www.zetetic.net/sqlcipher/), and [GNU Unifont](https://unifoundry.com/unifont/). It isn't affiliated with Meta, WhatsApp, Instagram, Messenger, Signal, or SimpleX.

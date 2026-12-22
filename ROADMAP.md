@@ -11,7 +11,7 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 
 ## What the spikes found (10 December 2026)
 
-- **Licences.** still is AGPL-3.0. mautrix-signal, libsignal and mautrix-imessage are AGPL-3.0, and whatsmeow is MPL-2.0. All are compatible.
+- **Licenses.** still is AGPL-3.0. mautrix-signal, libsignal and mautrix-imessage are AGPL-3.0, and whatsmeow is MPL-2.0. All are compatible.
 - **Signal.** `go.mau.fi/mautrix-signal/pkg/signalmeow` needs `libsignal_ffi.a`, built from Rust at the libsignal commit the module pins (`10415b1c` for the version checked). That bridge alone needs `CGO_ENABLED=1`.
   - still builds libsignal from source. It never downloads a prebuilt binary.
   - The spike built `libsignal_ffi.a` (130 MB) at that commit with the installed Rust in 7.5 minutes, so the build needs caching.
@@ -70,12 +70,15 @@ Telegram linked, synced, and showed media, then was taken out. The bridge, the n
 - [ ] Receiving and sending text, replies, reactions, edits, deletes.
 - [ ] Attachments in and out.
 - [ ] Confirm signalmeow doesn't send read receipts on its own, and that the build check bans them.
+- [ ] Disappearing timers and deletes are followed. Until then, `SECURITY.md` says they aren't.
 - [ ] Definition of done.
 
 ### M8: SimpleX, linking and text. Branch `feat/simplex`
 - [x] Build `simplex-chat` from source. still does not download a prebuilt binary.
 - [x] `bridges/simplex` starts only that program and talks to its local WebSocket. The sandbox allows that one program and localhost, and nothing else.
 - [x] Linking creates a profile and a one-time invitation. Text in and out. Port 443 is open so the invitation can be created.
+- [ ] `simplex-chat` gets a database key from the Keychain. Until then its files are not encrypted, and `SECURITY.md` says so.
+- [ ] Its local port can't be used by other programs, or `SECURITY.md` keeps saying it can.
 - [ ] Definition of done for linking and text.
 
 ## Order

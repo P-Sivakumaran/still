@@ -1,6 +1,8 @@
 # Security and privacy
 
-still runs on your Mac and connects straight to WhatsApp, Instagram, Messenger, and Signal. This page says what it stores, what it sends, and what it can't protect.
+still runs on your Mac and connects straight to WhatsApp, Instagram, Messenger, Signal, and SimpleX. This page says what it stores, what it sends, and what it can't protect.
+
+SimpleX is new, and it breaks some of the promises below. Read [its section](#simplex) before you link it.
 
 No outside audit has been done.
 
@@ -11,34 +13,34 @@ Use [private vulnerability reporting](https://github.com/P-Sivakumaran/still/sec
 ## What leaves your Mac
 
 - **Messages, when you press Enter.** Reactions go when you choose one. Unsending asks first. A failed message is never retried by itself, because it may have arrived.
-- **Delivery receipts.** WhatsApp tells people when a message reaches you, but only after still has saved it. Signal does the same for text. A Signal photo, reaction, or other message that is not text is marked delivered and not kept, so Signal does not retry it. Signal does not send read receipts.
+- **Delivery receipts.** WhatsApp and Messenger's encrypted chats tell the sender's app when a message reaches this Mac, but only after still has saved it. still marks itself inactive, and WhatsApp's own apps don't show that kind of receipt. Signal is told the same for text. A Signal photo, reaction, or other message that is not text is marked delivered and not kept, so Signal does not retry it. still sends Signal no read receipts, and turns SimpleX's receipts off.
 - **Media requests.** Photos, GIFs, and stickers under 8 MB, and videos up to 32 MB, load when they're on screen, so the network can see when you view them. Videos play silently until you click. Voice notes and files load when you open them. In settings, "media in chats" can hold videos back until you click, or make everything wait for a click.
 - **Old WhatsApp media, from your phone.** When WhatsApp's server no longer has a photo or video you open, still asks your phone to upload it again, as WhatsApp's own apps do. When history arrived without a photo's key, still asks your phone to send that part of the chat again, once per chat. Both happen only when the media is on screen or opened, and only if your phone answers.
 - **Profile pictures and about lines, for people you look at.** When someone is on screen in the address book, still asks WhatsApp for their about line and picture id, at most once a week per person. If the picture changed, it downloads WhatsApp's small preview from WhatsApp's picture server. WhatsApp can see whose profile you looked at, as it can on your phone.
 - **Links, only when you click one.** still opens web links in your browser and nothing else, so a message can't start a program. It doesn't fetch a link to show a preview.
 - **Maps, only when you open one.** The small map in a chat came with the message. Opening it, moving it, or zooming asks Apple for that area, so Apple can see which place you looked at. `o` hands the place to the Maps app.
 - **WhatsApp read receipts, only if you turn them on.** "Tell WhatsApp I read" in settings is off at first. With it on, opening a WhatsApp chat tells WhatsApp you read it, which clears it on your phone. People see blue ticks unless read receipts are off in WhatsApp's privacy settings. If still can't learn that setting, it sends nothing.
-- **No typing or presence, and no read receipts on Instagram, Messenger, or Signal.** The code for sending them isn't in the bridges, and a build check enforces that. Instagram and Facebook may still show you as active while still is connected. Signal is not told that you are typing, and it is not told that you read a message.
+- **No typing or presence, and no read receipts on Instagram, Messenger, Signal, or SimpleX.** The code for sending them isn't in the bridges, and the `scripts/verify-*-build.sh` checks fail if it gets in. Those checks are run by hand. SimpleX's own program can send them, but still never asks it to. Instagram and Facebook may still show you as active while still is connected. Signal is not told that you are typing, and it is not told that you read a message.
 
 Photos you send as JPEG or PNG are re-encoded without location, time, or camera details. Other files go as they are.
 
 ## What stays on your Mac
 
-- **Messages** are in an SQLCipher database. Each network's login is in its own encrypted file. The keys are random and live in the macOS Keychain.
+- **Messages** are in an SQLCipher database. Each network's login is in its own encrypted file. The keys are random and live in the macOS Keychain. SimpleX's program keeps a second copy that is not encrypted.
 - **Who has seen your messages** is kept as one line per person per chat. You can turn it off in settings, which also erases it.
-- **Your address book** keeps each WhatsApp contact's name and number, the name and number Signal's contact list includes, and the name and Instagram username of each person you have a direct chat with on Instagram or Messenger. All of it is in the same database as messages. Which cards you joined into one is kept there too, and is never sent. A number is shown only when WhatsApp gave one. It also keeps their about line and a 48 by 48 grey version of their picture. The photo itself is not kept. Notes you write about someone are kept with them, and never sent anywhere. Deleting a chat deletes that person's entry and your note. When the eye hides words and pictures, it hides these too.
+- **Your address book** keeps each WhatsApp contact's name and number, the name and number Signal's contact list includes, and the name and Instagram username of each person you have a direct chat with on Instagram or Messenger. All of it is in the same database as messages. Which cards you joined into one is kept there too, and is never sent. A number is shown only when WhatsApp or Signal gave one. It also keeps their about line and a 48 by 48 gray version of their picture. The photo itself is not kept. Notes you write about someone are kept with them, and never sent anywhere. Deleting a chat deletes that person's entry and your note. When the eye hides words and pictures, it hides these too.
 - **Pins, mutes, archives, and unread marks** are local. The network isn't told. Reading a WhatsApp chat on your phone also marks it read here.
 - **Drafts and unsent messages** are only in memory, and go when still quits.
-- **Viewed media** is only in memory. Sound is the exception: it plays from a private temporary file that is removed afterwards.
+- **Viewed media** isn't kept, but some of it passes through temporary files that still's encryption doesn't cover. For PDFs, video pictures, and most GIFs, the file loses its name before anything is written to it, so no file is left behind, even after a crash. To play sound, still writes the whole voice note, song, or video to a file only your user account can read, and deletes it when playback stops. A voice note you record goes through a file like that too. If still crashes or is force quit, that file can stay in the temporary folder.
 - **Saved files** go to Downloads, outside still's encryption.
 
-Deleted and expired messages are removed from the database while still is open, or the next time it opens. You can delete one chat, or everything from an unlinked network, from this Mac. After you delete one chat, its media keys stay in the encrypted login file until the messages expire or you unlink.
+Deleted and expired messages are removed from the database while still is open, or the next time it opens. **Signal and SimpleX are not covered yet:** a message that disappears there, or that the sender deletes, stays in still until you delete the chat. You can delete one chat, or everything from an unlinked network, from this Mac. After you delete one chat, its media keys stay in the encrypted login file until the messages expire or you unlink.
 
 View-once photos and videos are never shown or stored.
 
 ## How the bridges are contained
 
-Each network has its own process in a macOS sandbox. It can use its own folder, look up names, and connect out on port 443. It can't read your home folder, start programs, or listen for connections. The app talks to it over a private pipe. Nothing listens on a port.
+Each network has its own process in a macOS sandbox. It can use its own folder, look up names, and connect out on port 443. It can't read your home folder, start programs, or listen for connections. The app talks to it over a private pipe. Nothing listens on a port, except for [SimpleX](#simplex).
 
 Videos and most GIFs are decoded by ffmpeg in a sandbox with no network and no access to your files. A GIF on screen is decoded without a click. So is a video, if you let videos load by themselves. Sound plays through ffplay, which isn't sandboxed.
 
@@ -56,15 +58,25 @@ There are no notification banners, because macOS stores their text outside still
 
 - **still becomes a linked device.** You scan a code from Signal's own Linked devices screen. The name on the phone is "still". Linking does not download a message backup.
 - **Messages that arrive while still is open are saved.** Older history stays on the phone. still does not ask Signal for it.
-- **A delivery receipt for text goes out after the message is saved.** A photo, reaction, or other message that is not text is marked delivered and not shown, so Signal does not keep retrying it. Signal is not told that you read a message, and it is not told that you are typing. A build check keeps read receipts and typing out.
+- **A delivery receipt for text goes out after the message is saved.** A photo, reaction, or other message that is not text is marked delivered and not shown, so Signal does not keep retrying it. Signal is not told that you read a message, and it is not told that you are typing. `scripts/verify-signal-build.sh` fails if read receipts or typing get in. It is run by hand.
 - **Text is saved and sent.** Photos, files, reactions, edits, and deletes are not sent yet. View-once messages are not saved.
+- **Disappearing messages don't disappear from still.** The timer isn't read yet, and neither is a delete from the sender. Delete the chat in still to remove them.
 - **The address book comes from the contact list on your phone.** Names and numbers in that list are stored with your other contacts, in the same encrypted database.
+
+## SimpleX
+
+- **still runs SimpleX's own program,** `simplex-chat`, built from its source on this Mac. That program makes the connection. Its sandbox lets it start, reach the network on port 443, listen on this Mac, and read Homebrew's libraries.
+- **What that program saves is not encrypted.** Your SimpleX messages, contacts, and the keys to your profile are in plain database files in `~/Library/Application Support/still/simplex`, with its log and any invitation nobody has used. Any program running as you can read them. FileVault protects them only while the Mac is shut down.
+- **The program listens on a port while still is open.** Only this Mac can reach it, but it asks for no password. Another program on this Mac could use it to read and send SimpleX messages as you.
+- **Deleting a SimpleX chat in still leaves that program's copy.** Unlinking SimpleX deletes its messages, contacts, and profile. The log stays.
+- **Unlinking can't be undone, and nobody is told.** The people you talk to there need a new invitation.
+- **Only text with one person is shown.** Groups, files, reactions, edits, and deletes are not handled yet.
 
 ## Instagram and Messenger
 
 - **You sign in on the network's own page, in a window still opens.** The window's title shows which site it is on. still doesn't read what you type. Once you're signed in, it takes the few login cookies the bridge needs, and the window's other data is dropped when it closes. For Messenger, the window and the bridge both give the same Chrome browser name, so Facebook sees one browser. The page can still tell it runs in Safari's engine, so Meta may ask you to confirm the login.
 - **The login is a browser session.** Anyone who gets those cookies is logged in as you, on all of Instagram or Facebook.
-- **You can copy the login from your browser instead.** still clears the clipboard after reading it, but a clipboard history app may keep a copy.
+- **You can copy the login from your browser instead.** still clears the clipboard once it finds a login there. If it doesn't find one, what you copied stays, so clear it yourself. A clipboard history app may keep a copy either way.
 - **still looks like a Chrome browser to Meta.** If Meta refuses the connection, still stops instead of retrying.
 - **Meta can read chats that aren't end-to-end encrypted.** That includes ordinary Instagram messages and many Messenger groups.
 - **Linking Messenger adds a device to your account.** Your contacts may be told. If Facebook refuses this Mac for encrypted chats while linking, still keeps plain chats working and tries to add the device again later, on its own, while it is running. Encrypted chats are never sent as plain text.
@@ -89,4 +101,6 @@ The sandbox uses Apple's `sandbox-exec`, which is deprecated. If Apple removes i
 Log still out from your phone:
 
 - **WhatsApp:** Settings, Linked devices, still, Log out.
+- **Signal:** Settings, Linked devices, still, then unlink it.
+- **SimpleX:** there is nothing to log out of. If the Mac wasn't locked by FileVault, treat that profile as open to whoever has it, and tell the people you talk to there.
 - **Instagram and Facebook:** Settings, Accounts Center, Password and security, Where you're logged in.

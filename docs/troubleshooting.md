@@ -25,7 +25,7 @@ WhatsApp doesn't give some messages to linked devices. These include view-once m
 This is expected. Codes for password resets and sign-ins often come as messages WhatsApp shows only on the phone. still shows the note above instead.
 
 **"Not confirmed. Check your phone"**
-The message may or may not have arrived. still never sends it again by itself, so it can't arrive twice. Check your phone, then send it again if needed.
+The message may or may not have arrived. still never sends it again by itself. Check your phone first, because sending it again could deliver it twice.
 
 ## Media
 
@@ -53,7 +53,8 @@ The new app is installed, but the old one didn't close. Quit still and open it a
 
 - Calls, stories, and typing indicators.
 - Answering polls and events. You answer those on your phone.
-- Sending anything but text and photos on Instagram.
+- Sending anything but text and photos on Instagram, or anything but text on Signal and SimpleX.
+- Removing Signal and SimpleX messages that disappear, or that the sender deletes. Delete the chat in still instead.
 - Ready-made downloads. You build still on your own Mac.
 
 ## Still stuck
