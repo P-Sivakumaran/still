@@ -1,6 +1,8 @@
 //! Windows: Credential Manager, AppContainer, the clipboard, File Explorer, and Microsoft's emoji.
 
+#[path = "windows/emoji.rs"]
 mod emoji;
+#[path = "windows/jail.rs"]
 pub mod jail;
 
 pub use emoji::draw_emoji;

@@ -18,15 +18,20 @@ for net in $NETS; do
       cache="$root/client/target/libsignal"
       export CGO_ENABLED=1
       export LIBRARY_PATH="$cache"
-      export CGO_LDFLAGS="-L$cache -lc++ -framework CoreFoundation -framework Security -framework SystemConfiguration"
-      go build -mod=readonly -trimpath -o "$out/still-$net" .
+      if [ -n "$EXE" ]; then
+        export CC=gcc
+        export CGO_LDFLAGS="-L$(cygpath -m "$cache") -static -lws2_32 -lbcrypt -luserenv -lntdll -lcrypt32 -lsecur32 -lncrypt"
+      else
+        export CGO_LDFLAGS="-L$cache -lc++ -framework CoreFoundation -framework Security -framework SystemConfiguration"
+      fi
+      go build -mod=readonly -trimpath -o "$out/still-$net$EXE" .
     )
   else
     if [ "$net" = simplex ]; then
       "$root/scripts/build-simplex.sh"
-      cp "$root/client/target/simplex/bin/simplex-chat" "$out/simplex-chat"
+      cp "$root/client/target/simplex/bin/simplex-chat$EXE" "$out/simplex-chat$EXE"
     fi
-    CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$out/still-$net" .
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$out/still-$net$EXE" .
   fi
   echo "built $out/still-$net"
 done
