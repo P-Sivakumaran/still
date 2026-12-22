@@ -4,7 +4,7 @@ set -euo pipefail
 src=$(cygpath -u "$1")
 work=$(cygpath -u "$2")
 bin=$(cygpath -u "$3")
-ghcup=$(cygpath -u "$GHCUP")
+ghcup=$(cygpath -u "$4")
 openssl_tag=openssl-3.5.9
 openssl_commit=45e844fa2a14ec92d146bd8f5778ac130b6625fb
 pacman -S --noconfirm --needed git perl make mingw-w64-ucrt-x86_64-toolchain

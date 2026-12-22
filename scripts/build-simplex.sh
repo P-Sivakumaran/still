@@ -52,7 +52,7 @@ git -C "$src" apply "$patch"
 if [ -n "$EXE" ]; then
   # MSYS2 has the C compiler and the tools OpenSSL is built with.
   mkdir -p "$cache/bin"
-  MSYSTEM=UCRT64 CHERE_INVOKING=1 GHCUP="$(cygpath -w "$ghcup")" "$msys/usr/bin/bash.exe" -l "$(cygpath -m "$root/scripts/build-simplex-windows.sh")" "$(cygpath -m "$src")" "$(cygpath -m "$work")" "$(cygpath -m "$cache/bin")"
+  MSYSTEM=UCRT64 CHERE_INVOKING=1 "$msys/usr/bin/bash.exe" -l "$(cygpath -m "$root/scripts/build-simplex-windows.sh")" "$(cygpath -m "$src")" "$(cygpath -m "$work")" "$(cygpath -m "$cache/bin")" "$(cygpath -m "$ghcup")"
   [ -x "$out" ]
   printf '%s\n' "$made" > "$cache/COMMIT"
   echo "STILL_SIMPLEX_BUILD_OK $out"
