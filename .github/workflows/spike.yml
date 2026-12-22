@@ -1,0 +1,65 @@
+# A throwaway look at what builds on Windows today. This branch is deleted once the plan is written.
+name: windows spike
+on: push
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - run: rustc -vV; go version; which ffmpeg gcc cmake nasm perl || true
+      - id: build
+        continue-on-error: true
+        run: cargo test --locked --no-run --manifest-path client/Cargo.toml
+      - continue-on-error: true
+        run: cargo test --locked --no-fail-fast --manifest-path client/Cargo.toml
+      - continue-on-error: true
+        run: cargo run --locked --manifest-path client/Cargo.toml -- --demo --theme amber --picture demo.png && ls -l demo.png
+      - name: sqlcipher
+        continue-on-error: true
+        run: |
+          sed -i 's/^\[dev-dependencies\]/[target."cfg(windows)".dependencies]\nrusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }\n\n[dev-dependencies]/' client/Cargo.toml
+          cargo build --manifest-path client/Cargo.toml
+  bridges:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with: { go-version-file: bridges/signal/go.mod, cache: false }
+      - run: |
+          for net in pipe meta whatsapp instagram messenger simplex; do
+            for step in "build ./..." "vet ./..." "test -skip TestLive ./..."; do
+              if (cd bridges/$net && CGO_ENABLED=0 go $step >out.txt 2>&1); then echo "RESULT $net $step ok"; else echo "RESULT $net $step FAILED"; tail -30 bridges/$net/out.txt; fi
+            done
+          done
+          (cd bridges/signal && CGO_ENABLED=0 go test ./convert) && echo "RESULT signal convert ok"
+  libsignal:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with: { go-version-file: bridges/signal/go.mod, cache: false }
+      - run: choco install -y --no-progress protoc nasm ninja || true
+      - name: libsignal for the gnu target
+        run: |
+          export PATH="$PATH:/c/Program Files/NASM"
+          commit=$(sed -n 's/^commit=//p' scripts/build-libsignal.sh)
+          git clone -q --filter=blob:none --no-checkout https://github.com/signalapp/libsignal.git /c/ls
+          cd /c/ls; git checkout -q --detach "$commit"
+          rustup target add x86_64-pc-windows-gnu
+          gcc --version | head -1; cmake --version | head -1
+          CMAKE_GENERATOR=Ninja cargo build -p libsignal-ffi --release --target x86_64-pc-windows-gnu
+          ls -l target/x86_64-pc-windows-gnu/release/*.a
+      - name: the Signal bridge
+        run: |
+          lib=/c/ls/target/x86_64-pc-windows-gnu/release
+          printf 'void still_nothing(void) {}\n' > /c/e.c; gcc -c /c/e.c -o /c/e.o; ar rcs /c/ls/libdl.a /c/e.o
+          cd bridges/signal
+          CGO_ENABLED=1 CC=gcc CGO_LDFLAGS="-L$(cygpath -m $lib) -L$(cygpath -m /c/ls) -lws2_32 -lbcrypt -luserenv -lntdll -lcrypt32 -lsecur32 -lncrypt" go build -o still-signal.exe . && ls -l still-signal.exe && ./still-signal.exe; echo "exit $?"
