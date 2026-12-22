@@ -1,6 +1,6 @@
 # still documentation
 
-still is a chat app for WhatsApp, Instagram, and Messenger, drawn in pixels. These pages cover installing it, using it, fixing problems, and how it is built.
+still is a chat app for WhatsApp, Instagram, Messenger, and Telegram, drawn in pixels. These pages cover installing it, using it, fixing problems, and how it is built.
 
 | Page | Read it to |
 |---|---|
@@ -13,4 +13,4 @@ still is a chat app for WhatsApp, Instagram, and Messenger, drawn in pixels. The
 | [Brand](BRAND.md) | use the name, the mark, the colors, and the voice |
 
 > [!WARNING]
-> still is unofficial. WhatsApp, Instagram, and Messenger don't allow third-party apps, and they can lock or ban an account that uses one. Don't link an account you can't afford to lose.
+> still is unofficial. WhatsApp, Instagram, and Messenger don't allow third-party apps, and they can lock or ban an account that uses one. Telegram allows them, but can limit an account that looks automated. Don't link an account you can't afford to lose.

@@ -26,7 +26,7 @@ WhatsApp doesn't give some messages to linked devices. These include view-once m
 This is expected. Codes for password resets and sign-ins often come as messages WhatsApp shows only on the phone. still shows the note above instead.
 
 **"Not confirmed. Check your phone"**
-The message may or may not have arrived. still never sends it again by itself, so it can't arrive twice. Check your phone, then send it again if needed.
+The message may or may not have arrived. still never sends it again by itself. Check your phone first, because sending it again could deliver it twice.
 
 ## Media
 

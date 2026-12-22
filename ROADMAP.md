@@ -11,7 +11,7 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
 
 ## What the spikes found (10 December 2026)
 
-- **Licences.** still is AGPL-3.0. mautrix-signal, libsignal and mautrix-imessage are AGPL-3.0, gotd is MIT, and whatsmeow is MPL-2.0. All are compatible.
+- **Licenses.** still is AGPL-3.0. mautrix-signal, libsignal and mautrix-imessage are AGPL-3.0, gotd is MIT, and whatsmeow is MPL-2.0. All are compatible.
 - **Telegram.** gotd (`github.com/gotd/td` v0.179.0) is pure Go, so it keeps `CGO_ENABLED=0`. All its built-in server addresses use port 443. A test connection from inside the unchanged `whatsapp.sb` sandbox got an answer.
   - Each person needs their own API ID and hash from my.telegram.org. still never embeds another app's keys.
 - **Signal.** `go.mau.fi/mautrix-signal/pkg/signalmeow` needs `libsignal_ffi.a`, built from Rust at the libsignal commit the module pins (`10415b1c` for the version checked). That bridge alone needs `CGO_ENABLED=1`.
@@ -47,7 +47,7 @@ Three new networks, each built as a bridge like the existing ones. Each mileston
   - API ID and hash, entered once and stored encrypted;
   - a QR login, reusing the WhatsApp code screen;
   - a prompt for the two-step verification password.
-- [x] Sync: recent direct chats and groups, with a gentle first pass that honours `FLOOD_WAIT`. Channels and secret chats are left out, and the docs say so.
+- [x] Sync: recent direct chats and groups, with a gentle first pass that honors `FLOOD_WAIT`. Channels and secret chats are left out, and the docs say so.
 - [x] Live updates. Text in: replies, edits, deletes. Text out: send, reply, edit, unsend. Reactions moved to M2.
 - [x] `verify-telegram-build.sh` bans `SetTyping`, `UpdateStatus` and `ReadHistory`.
 - [ ] Definition of done.

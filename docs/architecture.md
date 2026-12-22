@@ -34,7 +34,7 @@ So all three ways of opening still are the same screen, tested once. Tests can s
 - `scripts/nets.sh` lists the bridges that are built and shipped.
 - `bridges/pipe` is the code they share.
 
-Each bridge runs inside a macOS sandbox, `client/src/whatsapp.sb`. A bridge can read and write only its own folder, and connect out only on port 443. It can't start programs, listen for connections, or read your home folder. Build checks fail if code for typing, presence, or read receipts gets in, except the one WhatsApp read receipt you have to turn on.
+Each bridge runs inside a macOS sandbox, `client/src/whatsapp.sb`. A bridge can read and write only its own folder, and connect out only on port 443. It can't start programs, listen for connections, or read your home folder. The `scripts/verify-*-build.sh` checks, run by hand, fail if code for typing, presence, or read receipts gets in, except the one WhatsApp read receipt you have to turn on.
 
 ## The pipe
 
@@ -49,7 +49,7 @@ The app and a bridge talk over the bridge's standard input and output, one JSON 
 |---|---|---|
 | Messages, chats, address book | `~/Library/Application Support/still/messages.db` | SQLCipher. The key is `still.messages` in your Keychain |
 | Each network's login | `~/Library/Application Support/still/<network>/session.db` | Encrypted. The key is `still.<network>` in your Keychain |
-| Media you view | memory only | gone when still quits |
+| Media you view | memory, and temporary files for video, sound, and PDFs | not encrypted by still. Not kept, but a crash can leave a sound file behind |
 | Files you save | Downloads | not encrypted by still |
 
 [SECURITY.md](../SECURITY.md) has the full list of what is stored and sent.

@@ -28,7 +28,7 @@ This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu b
 
 ## Link an account
 
-Press `w`, or open settings with `,` and choose an account under "accounts". still warns you first, because linking is against each network's rules.
+Press `w`, or open settings with `,` and choose an account under "accounts". still warns you about the risk first. WhatsApp, Instagram, and Messenger don't allow third-party apps. Telegram does, but can limit an account that looks automated.
 
 | Network | How it links |
 |---|---|
@@ -54,10 +54,14 @@ Both rebuild still, replace `~/Applications/Still.app`, and reopen it. Your chat
 
 ## Remove still
 
-1. Unlink each account in settings, so the networks drop still as a device.
+1. Unlink each account in settings. still asks WhatsApp and Telegram to log it out. For Instagram and Messenger, it only deletes the login on this Mac.
 2. Quit still with `q`.
 3. Delete `~/Applications/Still.app`.
 4. Delete `~/Library/Application Support/still`. This removes every saved message.
-5. In Keychain Access, delete the items with account `still`: `still.messages`, `still.whatsapp`, `still.instagram`, and `still.messenger`.
+5. In Keychain Access, delete the items with account `still`: `still.messages`, `still.whatsapp`, `still.instagram`, `still.messenger`, and `still.telegram`.
 
-On your phone, check that still is gone from WhatsApp's Linked devices.
+Then check that each network has let go of still:
+
+- **WhatsApp:** Settings, Linked devices.
+- **Telegram:** Settings, Devices.
+- **Instagram and Facebook:** Settings, Accounts Center, Password and security, Where you're logged in. Log still out there yourself.

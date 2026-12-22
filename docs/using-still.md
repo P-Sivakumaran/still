@@ -57,7 +57,7 @@ Links open in your browser when you click them. still never fetches a link to sh
 
 ## The address book
 
-Click **people** at the top of the chat list, or press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with on WhatsApp, Instagram, and Messenger. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own.
+Click **people** at the top of the chat list, or press `P`. It lists your WhatsApp contacts and everyone you have a direct chat with on WhatsApp, Instagram, Messenger, and Telegram. Each has their profile photo as a small pixel picture in your theme's colors, their about line, and their number. People with a hidden photo get a pattern of their own.
 
 | Key | What it does |
 |---|---|

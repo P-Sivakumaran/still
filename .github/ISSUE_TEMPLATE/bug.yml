@@ -19,7 +19,7 @@ body:
     attributes:
       label: Network
       multiple: true
-      options: [WhatsApp, Instagram, Messenger, "None, it is the app itself"]
+      options: [WhatsApp, Instagram, Messenger, Telegram, "None, it is the app itself"]
     validations:
       required: true
   - type: dropdown

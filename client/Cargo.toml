@@ -2,7 +2,7 @@
 name = "still-chat"
 version = "0.1.0"
 edition = "2024"
-description = "A pixel chat app for WhatsApp, Instagram, and Messenger"
+description = "A pixel chat app for WhatsApp, Instagram, Messenger, and Telegram"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/P-Sivakumaran/still"
 publish = false

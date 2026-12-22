@@ -6,10 +6,10 @@ The line is "chat, holding still".
 
 ## Mark
 
-A speech bubble that is also a picture frame, around one pixel of light. The same light is the dot of the i. There is only ever one light, and it takes the theme's accent color.
+A speech bubble that is also a picture frame, around one pixel of light. The same light is the dot of the i. The mark has one light, the name has one, and both take the theme's accent color.
 
 - Draw it only from `client/src/brand.rs`. It is pixels: scale by whole numbers, never smooth, tilt, or outline it.
-- Keep two of its pixels clear on every side.
+- Keep two of its pixels clear on every side. The Dock icon is the exception, with one.
 - The menu bar uses the mark in one color.
 - The Dock icon is one full square of the amber ink, with the mark centered. macOS rounds that square. A second frame drawn inside it shows up as a tile inside the Dock's own tile.
 
@@ -34,9 +34,16 @@ Ink `#100e0a`, cream `#e8e2d2`, light `#f0c448`. These are the amber theme, whic
 
 ## Voice
 
-Short, plain, lowercase where the screen is quiet. Say what happened and what to press. No exclamation marks, no jokes in errors, no "oops".
+Short and plain. Say what happened and what to press. No exclamation marks, no jokes in errors, no "oops".
 
 - Yes: "offline: no network. Press r to reconnect"
 - No: "Oops! Something went wrong"
+
+Case on screen:
+
+- Labels, hints, and short status lines are lowercase: "open a chat first".
+- Full sentences start with a capital: "This cannot be changed later." Warnings are always full sentences.
+- "Not sent" and "Not confirmed" keep their capital. The app reads those words to choose the icon.
+- still is lowercase everywhere, even at the start of a sentence.
 
 Never claim more than `SECURITY.md` does.

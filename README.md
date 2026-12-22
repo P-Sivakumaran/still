@@ -17,7 +17,7 @@
   <a href="https://liberapay.com/YOUR_LIBERAPAY_NAME"><img src="https://img.shields.io/badge/Liberapay-support-f0c448?style=flat-square&logo=liberapay&labelColor=100e0a" alt="Liberapay"></a>
 -->
 
-WhatsApp, Instagram, Messenger, and Telegram, drawn in pixels. It runs in the Mac menu bar, window, or terminal.
+still puts WhatsApp, Instagram, Messenger, and Telegram in one Mac app, drawn in pixels. Use it from the menu bar, a window, or a terminal.
 
 ![One window in six themes](docs/images/themes.png)
 
@@ -26,7 +26,7 @@ WhatsApp, Instagram, Messenger, and Telegram, drawn in pixels. It runs in the Ma
 
 ## What it does
 
-- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. On Telegram, animated stickers, places, polls and contacts are named in brackets.
+- Text, replies, reactions, edits, unsend, files, and voice notes. Instagram takes text and photos only. On Telegram, animated stickers, places, polls, and contacts are named in brackets.
 - Photos, GIFs, stickers, and video inside the chat, in full color or in the theme's palette. You choose what loads by itself. Click one to fill the screen. A video plays first, and a second click enlarges it.
 - Maps for shared places, and PDFs you can page through.
 - Posts and reels people share, with their picture. Instagram reels play when you click them.
@@ -35,7 +35,7 @@ WhatsApp, Instagram, Messenger, and Telegram, drawn in pixels. It runs in the Ma
 - An address book of everyone you talk to on WhatsApp, Instagram, Messenger, and Telegram. Join one person's accounts into one card. Each card has their profile photo as a small pixel picture, their about line, a number you can copy, your own private notes, the groups you share, and links from your chat.
 - Sent, delivered, and seen marks on your own messages.
 - Search across every chat, or inside one.
-- Pin, mute, archive, and drafts, which stay on your Mac.
+- Pin, mute, and archive, which stay on your Mac. Drafts last until you quit.
 - Messages stored encrypted, with the key in your Keychain.
 - An eye button that covers every message until you point at it.
 
@@ -59,7 +59,7 @@ That opens made-up chats and connects to nothing.
 scripts/update-app.sh
 ```
 
-This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. Press `w` to link an account. WhatsApp shows a code to scan. Instagram and Messenger open their own sign-in page in a window. To update, pull and run it again.
+This builds `Still.app`, puts it in `~/Applications`, and opens it in the menu bar. Press `w` to link an account. WhatsApp shows a code to scan. Instagram and Messenger open their own sign-in page in a window. Telegram needs an API key you make yourself, then shows a code. To update, pull and run it again.
 
 There are no ready-made downloads yet. The app is signed only for the Mac that built it. [Getting started](docs/getting-started.md) has every step, including how to remove still.
 
@@ -102,7 +102,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). The name and the pixel art have a short 
 
 ## Support
 
-still is free and has no ads, accounts, or tracking. If it's useful to you, a star on GitHub helps other people find it. Bug reports with clear steps help most of all.
+still is free. It has no ads and no tracking, and there is no still account to make. If it's useful to you, a star on GitHub helps other people find it. Bug reports with clear steps help most of all.
 
 <!-- Support links. Uncomment one when it exists, and the matching line in .github/FUNDING.yml.
 - [Buy Me a Coffee](https://buymeacoffee.com/YOUR_BUYMEACOFFEE_NAME)
@@ -115,4 +115,4 @@ still is free and has no ads, accounts, or tracking. If it's useful to you, a st
 
 [AGPL-3.0-or-later](LICENSE).
 
-still is built on [whatsmeow](https://github.com/tulir/whatsmeow), [mautrix-meta](https://github.com/mautrix/meta), [gotd](https://github.com/gotd/td), [Ratatui](https://ratatui.rs), [SQLCipher](https://www.zetetic.net/sqlcipher/), and [GNU Unifont](https://unifoundry.com/unifont/). It isn't affiliated with Meta, WhatsApp, Instagram, or Messenger.
+still is built on [whatsmeow](https://github.com/tulir/whatsmeow), [mautrix-meta](https://github.com/mautrix/meta), [gotd](https://github.com/gotd/td), [Ratatui](https://ratatui.rs), [SQLCipher](https://www.zetetic.net/sqlcipher/), and [GNU Unifont](https://unifoundry.com/unifont/). It isn't affiliated with Meta, WhatsApp, Instagram, Messenger, or Telegram.

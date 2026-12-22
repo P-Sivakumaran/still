@@ -20,13 +20,14 @@ Never paste real messages, phone numbers, cookies, or your `messages.db` into an
 
 ```sh
 cargo test --manifest-path client/Cargo.toml
-for net in whatsapp instagram messenger; do (cd bridges/$net && go test ./...); done
+for net in whatsapp instagram messenger telegram; do (cd bridges/$net && go test ./...); done
 scripts/verify-bridge-build.sh
 scripts/verify-instagram-build.sh
 scripts/verify-messenger-build.sh
+scripts/verify-telegram-build.sh
 ```
 
-The last three build the bridges and fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on.
+The last four build the bridges and fail if code for sending typing or presence gets in. Read receipts fail too, except the one place in the WhatsApp bridge that a person has to turn on.
 
 To save pictures of the screens, set `STILL_PICTURES` to an existing folder and run the Rust tests.
 
