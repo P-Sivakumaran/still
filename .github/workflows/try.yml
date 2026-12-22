@@ -5,18 +5,16 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: package
+  group: diagnose
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
-  windows-bridges:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: windows-2025
-    timeout-minutes: 350
-    defaults:
-      run:
-        shell: bash
+  simplex:
+    runs-on: windows-latest
+    timeout-minutes: 340
     env:
-      # Haskell's paths are long, and Windows has a limit.
       STILL_SIMPLEX_WORK: C:/sx
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -24,21 +22,6 @@ jobs:
         with:
           go-version-file: bridges/signal/go.mod
           cache-dependency-path: bridges/*/go.sum
-      - name: test what needs no build
-        run: |
-          for net in whatsapp instagram messenger; do (cd bridges/$net && go vet ./... && go test ./...); done
-          (cd bridges/simplex && go vet ./... && go test -skip TestLive ./...)
-          (cd bridges/signal && CGO_ENABLED=0 go test ./convert)
-      - run: choco install -y --no-progress protoc nasm ninja
-      - run: echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
-      # Signal's library and SimpleX's program take long to build, and change only with these files.
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        id: libsignal
-        with:
-          path: |
-            client/target/libsignal/COMMIT
-            client/target/libsignal/*.a
-          key: libsignal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-libsignal.sh') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         id: simplex
         with:
@@ -46,51 +29,63 @@ jobs:
             client/target/simplex/COMMIT
             client/target/simplex/bin
           key: simplex-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-simplex.sh', 'scripts/build-simplex-windows.sh', 'scripts/simplex-chat.patch') }}
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
-            ~/.cargo/registry
-            client/target/release
-            !client/target/release/still*
-            !client/target/release/simplex-chat.exe
-          key: windows-release-${{ hashFiles('client/Cargo.lock') }}
-      - run: scripts/build-bridge.sh
-      # Saved now, so a check that fails below does not cost another hour.
+            C:/sx/cabal
+            C:/sx/openssl
+          key: sxwork-${{ github.run_id }}
+          restore-keys: sxwork-
+      - run: scripts/build-simplex.sh 2>&1 | tail -400
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        if: steps.libsignal.outputs.cache-hit != 'true'
+        if: always()
         with:
           path: |
-            client/target/libsignal/COMMIT
-            client/target/libsignal/*.a
-          key: ${{ steps.libsignal.outputs.cache-primary-key }}
+            C:/sx/cabal
+            C:/sx/openssl
+          key: sxwork-${{ github.run_id }}
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        if: steps.simplex.outputs.cache-hit != 'true'
         with:
           path: |
             client/target/simplex/COMMIT
             client/target/simplex/bin
           key: ${{ steps.simplex.outputs.cache-primary-key }}
-      - run: scripts/verify-simplex-build.sh
-      - name: two SimpleX profiles talk
-        # Uses SimpleX's own servers, so only when the program is new.
-        if: steps.simplex.outputs.cache-hit != 'true'
-        env:
-          STILL_SIMPLEX_NET: "1"
-        run: cd bridges/simplex && CGO_ENABLED=0 go test -count=1 -timeout 600s -run TestLive .
-      - run: scripts/verify-bridge-build.sh
-      - run: scripts/verify-instagram-build.sh
-      - run: scripts/verify-messenger-build.sh
-      - run: scripts/verify-signal-build.sh
-      - run: scripts/build-windows.sh
-      - run: |
-          export PATH="/c/Strawberry/perl/bin:$PATH"
-          cargo test --release --locked --manifest-path client/Cargo.toml simplex_chat_listens
-      - name: install it, link in the sandbox, and remove it
-        run: scripts/verify-windows.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          name: still-windows-x64
           path: |
-            client/target/release/still-windows-x64.zip
-            client/target/release/still-windows-x64.zip.sha256
-          compression-level: 0
+            ~/.cargo/registry
+            client/target/debug
+          key: try-client-${{ github.run_id }}
+          restore-keys: try-client-
+      - name: where it is
+        run: |
+          export PATH="/c/Strawberry/perl/bin:$PATH"
+          cargo build --manifest-path client/Cargo.toml 2>&1 | tail -2
+          (cd bridges/simplex && CGO_ENABLED=0 go build -trimpath -o ../../client/target/debug/still-simplex.exe .)
+          set +e
+          local=$(cygpath -u "$LOCALAPPDATA")
+          one() {
+            rm -rf "$local/still"; mkdir -p "$1"
+            cp client/target/debug/still.exe client/target/debug/still-simplex.exe client/target/simplex/bin/* "$1/"
+            echo "== $1 ($2)"
+            start=$SECONDS
+            timeout 130 "$1/still.exe" --simplex link < /dev/null > link.txt 2>&1 &
+            for n in $(seq 65); do
+              sleep 2
+              if grep -q '48;2;255;255;255m' link.txt; then echo "code after $((SECONDS-start))s"; break; fi
+              if grep -q '^still:' link.txt; then echo "failed after $((SECONDS-start))s"; cat link.txt; break; fi
+              if [ $n = 10 ] || [ $n = 20 ]; then
+                powershell -NoProfile -Command "Get-Process simplex-chat,still*,csrss -ErrorAction SilentlyContinue | Format-Table Id,Name,CPU,WS,MainWindowTitle -AutoSize; (Get-Process simplex-chat -ErrorAction SilentlyContinue).Threads | Group-Object ThreadState,WaitReason | Format-Table Count,Name -AutoSize; (Get-Process simplex-chat -ErrorAction SilentlyContinue).Modules | Select-Object -First 60 -ExpandProperty ModuleName | Out-String"
+                ls -la "$local/still/simplex"
+              fi
+            done
+            powershell -NoProfile -Command "Get-Process | Where-Object { \$_.Path -like '$(cygpath -w "$1")\\*' } | Stop-Process -Force"
+            wait
+          }
+          one "$local/Programs/still" first
+          icacls "$(cygpath -w "$local/Programs/still/libcrypto-3-x64.dll")"
+          icacls "$(cygpath -w "$local/Programs/still/simplex-chat.exe")"
+          one "$local/Programs/still" "second, copied again"
+          one "$PWD/elsewhere" "on the other drive"
+          one "$local/Programs/still" "third"
+          powershell -NoProfile -Command "Get-MpComputerStatus | Format-List RealTimeProtectionEnabled,AntivirusEnabled"
